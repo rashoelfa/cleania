@@ -1,8 +1,8 @@
-use crate::engine::{CleanResult, Item};
+use crate::engine::{CleanResult, Item, err_result};
 use crate::util::{
     CleanStats, ProtectedWin, Target, canon_win, check_win, check_wsl, classify_target,
     clean_dir_contents, delete_entry, dir_size, err_text, is_reparse_or_symlink, par_walk,
-    precheck_win_raw, run_cmd, single_thread_dir_size, wsl_homes,
+    revalidate_win_path, run_cmd, single_thread_dir_size, wsl_homes,
 };
 use crate::wsl::Distro;
 use std::collections::{HashMap, HashSet};
@@ -12,20 +12,94 @@ use std::{env, fs, thread};
 const WSL_RECHECK: &str =
     "r=$(readlink -f -- \"$1\"); [ \"$r\" = \"$1\" ] || { echo \"path changed\" >&2; exit 3; }";
 
-fn err_result(id: &str, msg: String) -> CleanResult {
-    CleanResult {
-        id: id.to_string(),
-        freed_bytes: 0,
-        skipped: 0,
-        error: Some(msg),
+const DEV_ARTIFACT_NAMES: &[&str] = &[
+    ".next",
+    ".turbo",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    "dist",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheKind {
+    WinPnpm,
+    WinDir,
+    WslPnpm(String),
+    WslUv(String),
+    WslDir,
+}
+
+pub fn classify_cache_kind(item: &Item) -> CacheKind {
+    if item.id == "cache.win.pnpm" {
+        return CacheKind::WinPnpm;
     }
+    if item.location.starts_with("wsl:") {
+        if let Ok(Target::Wsl { distro, .. }) = classify_target(&item.location) {
+            if item.id == format!("cache.wsl.{distro}.pnpm") {
+                return CacheKind::WslPnpm(distro);
+            }
+            if item.id == format!("cache.wsl.{distro}.uv") {
+                return CacheKind::WslUv(distro);
+            }
+        }
+        return CacheKind::WslDir;
+    }
+    CacheKind::WinDir
+}
+
+pub fn is_pnpm_prune_item(item: &Item) -> bool {
+    matches!(
+        classify_cache_kind(item),
+        CacheKind::WinPnpm | CacheKind::WslPnpm(_)
+    )
+}
+
+fn check_posix_clean_shape(path: &str) -> Result<(&str, &str), String> {
+    if !path.starts_with('/') || path.ends_with('/') {
+        return Err(format!("refusing invalid WSL path: {path}"));
+    }
+    if path.split('/').any(|s| s == "." || s == "..") {
+        return Err(format!("refusing unsafe WSL path segment: {path}"));
+    }
+    let (parent, name) = path
+        .rsplit_once('/')
+        .ok_or_else(|| format!("refusing invalid WSL path: {path}"))?;
+    if name.is_empty() {
+        return Err(format!("refusing invalid WSL path: {path}"));
+    }
+    Ok((if parent.is_empty() { "/" } else { parent }, name))
+}
+
+pub fn check_wsl_dev_item(path: &str, homes: &[String]) -> Result<(), String> {
+    let (_, name) = check_posix_clean_shape(path)?;
+    check_wsl(path, homes, false)?;
+    if !DEV_ARTIFACT_NAMES.contains(&name) {
+        return Err(format!("refusing non-artifact WSL dev path: {path}"));
+    }
+    Ok(())
+}
+
+pub fn check_wsl_cache_parent(
+    path: &str,
+    resolved_parent: &str,
+    homes: &[String],
+) -> Result<(), String> {
+    let (parent, _) = check_posix_clean_shape(path)?;
+    check_wsl(parent, homes, false)?;
+    check_wsl(resolved_parent, homes, false)?;
+    Ok(())
 }
 
 fn revalidate_win(raw: &str, prot: &ProtectedWin) -> Result<PathBuf, String> {
-    precheck_win_raw(raw)?;
-    let canon = canon_win(raw).ok_or_else(|| format!("does not exist: {raw}"))?;
-    check_win(&canon, prot)?;
-    Ok(PathBuf::from(canon))
+    let path = revalidate_win_path(raw)?;
+    check_win(&path.to_string_lossy(), prot)?;
+    Ok(path)
 }
 
 fn revalidate_wsl(
@@ -376,12 +450,34 @@ pub fn clean_dev_item(
     homes: &mut HashMap<String, Vec<String>>,
 ) -> CleanResult {
     if item.location.starts_with("wsl:") {
-        let (distro, path) = match revalidate_wsl(&item.location, true, homes) {
-            Ok(v) => v,
+        let (distro, path) = match classify_target(&item.location) {
+            Ok(Target::Wsl { distro, path }) => {
+                let h = match wsl_homes(&distro, homes) {
+                    Ok(h) => h,
+                    Err(e) => return err_result(&item.id, e),
+                };
+                if let Err(e) = check_wsl_dev_item(&path, &h) {
+                    return err_result(&item.id, e);
+                }
+                (distro, path)
+            }
+            Ok(Target::Win(_)) => {
+                return err_result(&item.id, format!("expected WSL target: {}", item.location));
+            }
             Err(e) => return err_result(&item.id, e),
         };
         let script = format!(
             "{WSL_RECHECK}\n\
+             [ -d \"$1\" ] && [ ! -L \"$1\" ] || {{ echo \"not a directory: $1\" >&2; exit 3; }}\n\
+             base=${{1##*/}}\n\
+             parent=${{1%/*}}\n\
+             case \"$base\" in\n\
+               node_modules|dist) [ -f \"$parent/package.json\" ] || {{ echo \"missing package.json\" >&2; exit 3; }} ;;\n\
+               target) [ -f \"$parent/Cargo.toml\" ] || {{ echo \"missing Cargo.toml\" >&2; exit 3; }} ;;\n\
+               .venv|venv) [ -f \"$1/pyvenv.cfg\" ] || {{ echo \"missing pyvenv.cfg\" >&2; exit 3; }} ;;\n\
+               .next|.turbo|__pycache__|.pytest_cache|.mypy_cache|.ruff_cache) ;;\n\
+               *) echo \"unexpected artifact: $base\" >&2; exit 3 ;;\n\
+             esac\n\
              b=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
              rm -rf -- \"$1\"\n\
              [ ! -e \"$1\" ] && echo \"${{b:-0}}\" || echo 0"
@@ -416,6 +512,12 @@ pub fn clean_dev_item(
         Ok(p) => p,
         Err(e) => return err_result(&item.id, e),
     };
+    if !is_dev_artifact(&path) {
+        return err_result(
+            &item.id,
+            format!("refusing non-artifact dev path: {}", item.location),
+        );
+    }
     let mut stats = CleanStats::default();
     delete_entry(&path, &mut stats);
     CleanResult {
@@ -434,7 +536,7 @@ pub fn scan_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
     });
     let mut items = win_items;
     items.extend(wsl_items);
-    items.sort_by_key(|i| i.id.ends_with(".pnpm"));
+    items.sort_by_key(is_pnpm_prune_item);
     (items, errors)
 }
 
@@ -485,7 +587,12 @@ fn scan_win_caches() -> Vec<Item> {
             note: Some("Runs pnpm store prune."),
         });
     }
-    specs.retain(|sp| fs::symlink_metadata(&sp.path).is_ok());
+    specs.retain(|sp| fs::symlink_metadata(&sp.path).is_ok_and(|m| !is_reparse_or_symlink(&m)));
+    for sp in &mut specs {
+        if let Some(canon) = canon_win(&sp.path.to_string_lossy()) {
+            sp.path = PathBuf::from(canon);
+        }
+    }
 
     thread::scope(|s| {
         let handles: Vec<_> = specs
@@ -535,7 +642,7 @@ fn scan_wsl_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
           [ -n \"$uvd\" ] && [ \"$rd\" = \"$uvd\" ] && continue\n\
           [ -n \"$psd\" ] && [ \"$rd\" = \"$psd\" ] && continue\n\
           b=$(du -sb -- \"$rd\" 2>/dev/null | cut -f1)\n\
-          printf 'dotcache:%s\\t~/.cache/%s\\t%s\\t%s\\n' \"${d##*/}\" \"${d##*/}\" \"${b:-0}\" \"$rd\"\n\
+          printf 'dotcache:%s\\t~/.cache/%s\\t%s\\t%s\\n' \"${d##*/}\" \"${d##*/}\" \"${b:-0}\" \"$d\"\n\
         done\n\
         for spec in \\\n\
           \"npm_cacache:npm cache:$HOME/.npm/_cacache\" \\\n\
@@ -547,7 +654,7 @@ fn scan_wsl_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
           [ -e \"$p\" ] || continue\n\
           rp=$(readlink -f -- \"$p\" 2>/dev/null || printf '%s' \"$p\")\n\
           b=$(du -sb -- \"$rp\" 2>/dev/null | cut -f1)\n\
-          printf '%s\\t%s\\t%s\\t%s\\n' \"$key\" \"$lbl\" \"${b:-0}\" \"$rp\"\n\
+          printf '%s\\t%s\\t%s\\t%s\\n' \"$key\" \"$lbl\" \"${b:-0}\" \"$p\"\n\
         done\n\
         if [ -n \"$uvd\" ] && [ -d \"$uvd\" ]; then\n\
           b=$(du -sb -- \"$uvd\" 2>/dev/null | cut -f1)\n\
@@ -620,73 +727,105 @@ pub fn clean_cache_item(
     prot: &ProtectedWin,
     homes: &mut HashMap<String, Vec<String>>,
 ) -> CleanResult {
-    if item.id == "cache.win.pnpm" {
-        if !run_cmd("cmd", &["/C", "where pnpm >nul 2>nul"]).is_ok_and(|(c, _, _)| c == 0) {
-            return err_result(&item.id, "pnpm not found".into());
-        }
-        let store_path = Path::new(&item.location);
-        let before = dir_size(store_path);
-        return match run_cmd("cmd", &["/C", "pnpm store prune"]) {
-            Ok((0, _, _)) => {
-                let after = dir_size(store_path);
-                CleanResult {
-                    id: item.id.clone(),
-                    freed_bytes: before.saturating_sub(after),
-                    skipped: 0,
-                    error: None,
-                }
+    match classify_cache_kind(item) {
+        CacheKind::WinPnpm => {
+            if !run_cmd("cmd", &["/C", "where pnpm >nul 2>nul"]).is_ok_and(|(c, _, _)| c == 0) {
+                return err_result(&item.id, "pnpm not found");
             }
-            Ok((c, o, e)) => err_result(&item.id, format!("exit {c}: {}", err_text(&o, &e))),
-            Err(e) => err_result(&item.id, e),
-        };
-    }
-
-    if !item.location.starts_with("wsl:") {
-        let path = match revalidate_win(&item.location, prot) {
-            Ok(p) => p,
-            Err(e) => return err_result(&item.id, e),
-        };
-        let st = clean_dir_contents(&path);
-        return CleanResult {
-            id: item.id.clone(),
-            freed_bytes: st.freed,
-            skipped: st.skipped,
-            error: None,
-        };
-    }
-
-    if let Some(rest) = item.id.strip_prefix("cache.wsl.") {
-        if let Some(distro) = rest.strip_suffix(".pnpm") {
+            let store_path = Path::new(&item.location);
+            let before = dir_size(store_path);
+            match run_cmd("cmd", &["/C", "pnpm store prune"]) {
+                Ok((0, _, _)) => {
+                    let after = dir_size(store_path);
+                    CleanResult {
+                        id: item.id.clone(),
+                        freed_bytes: before.saturating_sub(after),
+                        skipped: 0,
+                        error: None,
+                    }
+                }
+                Ok((c, o, e)) => err_result(&item.id, format!("exit {c}: {}", err_text(&o, &e))),
+                Err(e) => err_result(&item.id, e),
+            }
+        }
+        CacheKind::WinDir => {
+            let path = match revalidate_win(&item.location, prot) {
+                Ok(p) => p,
+                Err(e) => return err_result(&item.id, e),
+            };
+            let st = clean_dir_contents(&path);
+            CleanResult {
+                id: item.id.clone(),
+                freed_bytes: st.freed,
+                skipped: st.skipped,
+                error: None,
+            }
+        }
+        CacheKind::WslPnpm(distro) => {
             let script = "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:$PATH\"\n\
                           ps=$(pnpm store path 2>/dev/null || true)\n\
                           b=0; [ -n \"$ps\" ] && [ -d \"$ps\" ] && b=$(du -sb -- \"$ps\" 2>/dev/null | cut -f1)\n\
                           pnpm store prune >/dev/null 2>&1 || exit $?\n\
                           a=0; [ -n \"$ps\" ] && [ -d \"$ps\" ] && a=$(du -sb -- \"$ps\" 2>/dev/null | cut -f1)\n\
                           b=${b:-0}; a=${a:-0}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0";
-            return run_wsl_cache_cmd(&item.id, distro, script, &[]);
+            run_wsl_cache_cmd(&item.id, &distro, script, &[])
         }
-        if let Some(distro) = rest.strip_suffix(".uv") {
+        CacheKind::WslUv(distro) => {
             let script = "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:$PATH\"\n\
                           uvd=$(uv cache dir 2>/dev/null || true)\n\
                           b=0; [ -n \"$uvd\" ] && [ -d \"$uvd\" ] && b=$(du -sb -- \"$uvd\" 2>/dev/null | cut -f1)\n\
                           uv cache clean >/dev/null 2>&1 || exit $?\n\
                           a=0; [ -n \"$uvd\" ] && [ -d \"$uvd\" ] && a=$(du -sb -- \"$uvd\" 2>/dev/null | cut -f1)\n\
                           b=${b:-0}; a=${a:-0}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0";
-            return run_wsl_cache_cmd(&item.id, distro, script, &[]);
+            run_wsl_cache_cmd(&item.id, &distro, script, &[])
+        }
+        CacheKind::WslDir => {
+            let (distro, path) = match classify_target(&item.location) {
+                Ok(Target::Wsl { distro, path }) => (distro, path),
+                Ok(Target::Win(_)) => {
+                    return err_result(&item.id, format!("expected WSL target: {}", item.location));
+                }
+                Err(e) => return err_result(&item.id, e),
+            };
+            let parent = match check_posix_clean_shape(&path) {
+                Ok((p, _)) => p.to_string(),
+                Err(e) => return err_result(&item.id, e),
+            };
+            let h = match wsl_homes(&distro, homes) {
+                Ok(h) => h,
+                Err(e) => return err_result(&item.id, e),
+            };
+            if let Err(e) = check_wsl(&parent, &h, false) {
+                return err_result(&item.id, e);
+            }
+            let resolve_sh = "r=$(readlink -f -- \"$1\") && [ -d \"$r\" ] && printf '%s\\n' \"$r\"";
+            let resolved_parent = match run_cmd(
+                "wsl.exe",
+                &["-d", &distro, "-e", "sh", "-c", resolve_sh, "sh", &parent],
+            ) {
+                Ok((0, out, _)) if !out.trim().is_empty() => {
+                    out.lines().next().unwrap_or("").trim().to_string()
+                }
+                Ok((c, o, e)) => {
+                    return err_result(&item.id, format!("exit {c}: {}", err_text(&o, &e)));
+                }
+                Err(e) => return err_result(&item.id, e),
+            };
+            if let Err(e) = check_wsl_cache_parent(&path, &resolved_parent, &h) {
+                return err_result(&item.id, e);
+            }
+            let script = "rp=$(readlink -f -- \"$2\"); [ \"$rp\" = \"$3\" ] || { echo \"parent path changed\" >&2; exit 3; }\n\
+                          b=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
+                          rm -rf -- \"$1\"\n\
+                          [ ! -e \"$1\" ] && [ ! -L \"$1\" ] && echo \"${b:-0}\" || echo 0";
+            run_wsl_cache_cmd(
+                &item.id,
+                &distro,
+                script,
+                &["sh", &path, &parent, &resolved_parent],
+            )
         }
     }
-
-    let (distro, path) = match revalidate_wsl(&item.location, true, homes) {
-        Ok(v) => v,
-        Err(e) => return err_result(&item.id, e),
-    };
-    let script = format!(
-        "{WSL_RECHECK}\n\
-         b=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
-         rm -rf -- \"$1\"\n\
-         [ ! -e \"$1\" ] && echo \"${{b:-0}}\" || echo 0"
-    );
-    run_wsl_cache_cmd(&item.id, &distro, &script, &["sh", &path])
 }
 
 fn run_wsl_cache_cmd(id: &str, distro: &str, script: &str, extra_args: &[&str]) -> CleanResult {
@@ -902,5 +1041,85 @@ mod tests {
 
         let pruned = "Deleted Images:\n...\nTotal reclaimed space: 1.25GB\n";
         assert_eq!(parse_docker_reclaimed(pruned), 1_250_000_000);
+    }
+
+    fn dummy_item(id: &str, location: &str) -> Item {
+        Item {
+            id: id.into(),
+            title: id.into(),
+            location: location.into(),
+            bytes: 0,
+            selected: true,
+            needs_admin: false,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn test_cache_kind_dispatch_does_not_match_suffix() {
+        let xpnpm = dummy_item(
+            "cache.wsl.Ubuntu-24.04.dotcache:x.pnpm",
+            "wsl:Ubuntu-24.04:/home/u/.cache/x.pnpm",
+        );
+        assert_eq!(classify_cache_kind(&xpnpm), CacheKind::WslDir);
+        assert!(!is_pnpm_prune_item(&xpnpm));
+
+        let xuv = dummy_item(
+            "cache.wsl.Ubuntu-24.04.dotcache:foo.uv",
+            "wsl:Ubuntu-24.04:/home/u/.cache/foo.uv",
+        );
+        assert_eq!(classify_cache_kind(&xuv), CacheKind::WslDir);
+
+        let wsl_pnpm = dummy_item(
+            "cache.wsl.Ubuntu-24.04.pnpm",
+            "wsl:Ubuntu-24.04:/home/u/.local/share/pnpm/store",
+        );
+        assert_eq!(
+            classify_cache_kind(&wsl_pnpm),
+            CacheKind::WslPnpm("Ubuntu-24.04".into())
+        );
+        assert!(is_pnpm_prune_item(&wsl_pnpm));
+
+        let wsl_uv = dummy_item(
+            "cache.wsl.Ubuntu-24.04.uv",
+            "wsl:Ubuntu-24.04:/home/u/.cache/uv",
+        );
+        assert_eq!(
+            classify_cache_kind(&wsl_uv),
+            CacheKind::WslUv("Ubuntu-24.04".into())
+        );
+
+        let win_pnpm = dummy_item("cache.win.pnpm", r"C:\Users\u\AppData\Local\pnpm\store");
+        assert_eq!(classify_cache_kind(&win_pnpm), CacheKind::WinPnpm);
+        assert!(is_pnpm_prune_item(&win_pnpm));
+    }
+
+    #[test]
+    fn test_win_revalidation_refuses_canon_mismatch_and_reparse() {
+        use crate::util::verify_win_canon;
+
+        assert!(verify_win_canon(r"C:\Users\Me\Temp", r"C:\users\me\temp", false).is_ok());
+        assert!(verify_win_canon(r"C:\Users\Me\Temp", r"\\?\C:\Users\Me\Temp", false).is_ok());
+        assert!(verify_win_canon(r"C:\Users\Me\Temp", r"C:\Users\Me\Other", false).is_err());
+        assert!(verify_win_canon(r"C:\Users\Me\Temp", r"C:\Users\Me\Temp", true).is_err());
+    }
+
+    #[test]
+    fn test_wsl_dev_and_cache_revalidation() {
+        let homes = vec!["/root".into(), "/home/u".into()];
+        assert!(check_wsl_dev_item("/home/u", &homes).is_err());
+        assert!(check_wsl_dev_item("/home", &homes).is_err());
+        assert!(check_wsl_dev_item("/home/u/proj/src", &homes).is_err());
+        assert!(check_wsl_dev_item("/home/u/proj/node_modules/", &homes).is_err());
+        assert!(check_wsl_dev_item("/home/u/proj/node_modules", &homes).is_ok());
+        assert!(check_wsl_dev_item("/home/u/proj/target", &homes).is_ok());
+
+        assert!(check_wsl_cache_parent("/home/u/.cache", "/home/u", &homes).is_err());
+        assert!(
+            check_wsl_cache_parent("/home/u/.cache/foo", "/mnt/c/real", &homes).is_err()
+        );
+        assert!(
+            check_wsl_cache_parent("/home/u/.cache/x.pnpm", "/home/u/.cache", &homes).is_ok()
+        );
     }
 }

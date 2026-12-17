@@ -1,5 +1,7 @@
-use crate::engine::{CleanResult, CompactEvent, CompactResult, Group, Item, WslDisk};
-use crate::util::{Target, classify_target, err_text, fmt_size, run_cmd, walk_localappdata_disks};
+use crate::engine::{CleanResult, CompactEvent, CompactResult, Group, Item, WslDisk, err_result};
+use crate::util::{
+    Target, canon_win, classify_target, err_text, fmt_size, run_cmd, walk_localappdata_disks,
+};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,6 +14,7 @@ pub struct Distro {
     pub has_vhdx: bool,
 }
 
+#[derive(Default)]
 pub struct WslScan {
     pub disks: Vec<WslDisk>,
     pub groups: Vec<Group>,
@@ -105,12 +108,17 @@ pub fn scan_wsl(distros: &[Distro]) -> WslScan {
     let vhdxs: Vec<&Distro> = distros.iter().filter(|d| d.has_vhdx).collect();
     let exclude: HashSet<String> = vhdxs
         .iter()
-        .map(|d| d.vhdx_path.to_ascii_lowercase())
+        .map(|d| {
+            canon_win(&d.vhdx_path)
+                .unwrap_or_else(|| d.vhdx_path.clone())
+                .to_ascii_lowercase()
+        })
         .collect();
     let local_appdata = env::var("LOCALAPPDATA")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+        .and_then(|v| canon_win(&v))
         .map(PathBuf::from);
 
     let scan_script = "\
@@ -282,20 +290,10 @@ pub fn scan_wsl(distros: &[Distro]) -> WslScan {
 
 pub fn clean_item(item: &Item) -> CleanResult {
     let Some(rest) = item.id.strip_prefix("wsl:") else {
-        return CleanResult {
-            id: item.id.clone(),
-            freed_bytes: 0,
-            skipped: 0,
-            error: Some(format!("invalid wsl item id: {}", item.id)),
-        };
+        return err_result(&item.id, format!("invalid wsl item id: {}", item.id));
     };
     let Some((distro, kind)) = rest.rsplit_once('.') else {
-        return CleanResult {
-            id: item.id.clone(),
-            freed_bytes: 0,
-            skipped: 0,
-            error: Some(format!("invalid wsl item id: {}", item.id)),
-        };
+        return err_result(&item.id, format!("invalid wsl item id: {}", item.id));
     };
     let script = match kind {
         "apt" => {
@@ -317,12 +315,7 @@ pub fn clean_item(item: &Item) -> CleanResult {
              b=${b:-0}; a=${a:-0}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0"
         }
         other => {
-            return CleanResult {
-                id: item.id.clone(),
-                freed_bytes: 0,
-                skipped: 0,
-                error: Some(format!("unknown wsl item kind: {other}")),
-            };
+            return err_result(&item.id, format!("unknown wsl item kind: {other}"));
         }
     };
 
@@ -343,18 +336,8 @@ pub fn clean_item(item: &Item) -> CleanResult {
                 error: None,
             }
         }
-        Ok((code, out, err)) => CleanResult {
-            id: item.id.clone(),
-            freed_bytes: 0,
-            skipped: 0,
-            error: Some(format!("exit {code}: {}", err_text(&out, &err))),
-        },
-        Err(e) => CleanResult {
-            id: item.id.clone(),
-            freed_bytes: 0,
-            skipped: 0,
-            error: Some(e),
-        },
+        Ok((code, out, err)) => err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err))),
+        Err(e) => err_result(&item.id, e),
     }
 }
 
@@ -534,10 +517,6 @@ pub fn compact_all(
     vhdxs
         .into_iter()
         .map(|(d, before)| {
-            on_event(CompactEvent::DiskStarted {
-                distro: d.name.clone(),
-                path: d.vhdx_path.clone(),
-            });
             let r = compact_one(&d.name, &d.vhdx_path, before, &script_path);
             on_event(CompactEvent::DiskDone { result: r.clone() });
             r

@@ -1,6 +1,9 @@
-use crate::engine::{CleanResult, DriveInfo, Item};
-use crate::util::{clean_dir_contents, dir_size, err_text, run_cmd};
-use std::path::{Path, PathBuf};
+use crate::engine::{CleanResult, DriveInfo, Item, err_result};
+use crate::util::{
+    canon_win, clean_dir_contents, dir_size, err_text, is_reparse_or_symlink, revalidate_win_path,
+    run_cmd, win_paths_eq,
+};
+use std::path::PathBuf;
 use std::{env, fs, thread};
 
 struct WinTargetSpec {
@@ -48,7 +51,16 @@ fn resolve_targets() -> Vec<WinTargetSpec> {
             needs_admin: false,
         });
     }
-    targets.retain(|t| t.path.is_absolute() && t.path.components().count() > 2);
+    targets.retain(|t| {
+        t.path.is_absolute()
+            && t.path.components().count() > 2
+            && fs::symlink_metadata(&t.path).is_ok_and(|m| !is_reparse_or_symlink(&m))
+    });
+    for t in &mut targets {
+        if let Some(canon) = canon_win(&t.path.to_string_lossy()) {
+            t.path = PathBuf::from(canon);
+        }
+    }
     targets
 }
 
@@ -106,31 +118,26 @@ pub fn clean_item(item: &Item) -> CleanResult {
                 skipped: 0,
                 error: None,
             },
-            Ok((code, out, err)) => CleanResult {
-                id: item.id.clone(),
-                freed_bytes: 0,
-                skipped: 0,
-                error: Some(format!("exit {code}: {}", err_text(&out, &err))),
-            },
-            Err(e) => CleanResult {
-                id: item.id.clone(),
-                freed_bytes: 0,
-                skipped: 0,
-                error: Some(e),
-            },
+            Ok((code, out, err)) => err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err))),
+            Err(e) => err_result(&item.id, e),
         };
     }
 
-    let path = Path::new(&item.location);
-    if !path.is_absolute() || path.components().count() <= 2 {
-        return CleanResult {
-            id: item.id.clone(),
-            freed_bytes: 0,
-            skipped: 0,
-            error: Some(format!("refusing invalid Windows path: {}", item.location)),
-        };
+    let path = match revalidate_win_path(&item.location) {
+        Ok(p) => p,
+        Err(e) => return err_result(&item.id, e),
+    };
+    let path_str = path.to_string_lossy();
+    let known = resolve_targets()
+        .into_iter()
+        .any(|t| t.id == item.id && win_paths_eq(&t.path.to_string_lossy(), &path_str));
+    if !path.is_absolute() || path.components().count() <= 2 || !known {
+        return err_result(
+            &item.id,
+            format!("refusing invalid Windows path: {}", item.location),
+        );
     }
-    let stats = clean_dir_contents(path);
+    let stats = clean_dir_contents(&path);
     CleanResult {
         id: item.id.clone(),
         freed_bytes: stats.freed,

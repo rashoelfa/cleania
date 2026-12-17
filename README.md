@@ -4,10 +4,10 @@ Zero-dependency Windows + WSL2 disk cleanup CLI written in Rust (std-only).
 
 ## What it does
 
-1. **Windows junk**: cleans contents of `%TEMP%`, `%SystemRoot%\Temp`, `%SystemRoot%\SoftwareDistribution\Download`, `%LOCALAPPDATA%\CrashDumps`, `%LOCALAPPDATA%\npm-cache`, `%LOCALAPPDATA%\pip\Cache`, and empties the Recycle Bin.
+1. **Windows junk**: cleans contents of `%TEMP%`, `%SystemRoot%\Temp`, `%SystemRoot%\SoftwareDistribution\Download`, `%LOCALAPPDATA%\CrashDumps`. The Recycle Bin is unselected by default (`--apply` empties it only if you tick it in the GUI, or pass `--recycle-bin` in the CLI).
 2. **WSL2 distros**: cleans apt cache, systemd journal logs (older than 7 days), `/tmp` and `/var/tmp` (files not accessed in 7 days), and runs `fstrim` inside each WSL2 distro (skipping `docker-desktop`).
 3. **VHDX compaction**: shuts down WSL and compacts each registered distro's `ext4.vhdx` via `diskpart` so freed WSL space is returned to `C:`, and reports other `*.vhdx` / `*.vhd` / `vm_bundles\*.bundle` VM disks under `%LOCALAPPDATA%`.
-4. **Custom paths (`--path`)**, **dev artifacts (`--dev`)**, **global package caches (`--dev-caches`)**, **Docker (`--docker`)**, **distro removal (`--unregister`)**, and **self-install (`--install`)**.
+4. **Custom paths (`--path`)**, **dev artifacts (`--dev`)**, **global package caches (`--dev-caches` — needed for `%LOCALAPPDATA%\npm-cache`, `%LOCALAPPDATA%\pip\Cache`, Cargo, pnpm, uv, and WSL `~/.cache`)**, **Docker (`--docker`)**, **distro removal (`--unregister`)**, and **self-install (`--install`)**.
 
 ## Build
 
@@ -32,7 +32,7 @@ Run from an **elevated (Administrator) PowerShell** on Windows (dry-run and `--i
 .\cleanup.exe --install
 
 # Full syntax
-.\cleanup.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] `
+.\cleanup.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] `
   [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] `
   [--unregister <distro>]... [--install] [-h|--help]
 ```
