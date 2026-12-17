@@ -528,9 +528,15 @@ pub fn clean_dev_item(
     }
 }
 
-pub fn scan_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
+pub fn scan_caches(distros: &[Distro], include_windows: bool) -> (Vec<Item>, Vec<String>) {
     let (win_items, (wsl_items, errors)) = thread::scope(|s| {
-        let h_win = s.spawn(scan_win_caches);
+        let h_win = s.spawn(|| {
+            if include_windows {
+                scan_win_caches()
+            } else {
+                Vec::new()
+            }
+        });
         let h_wsl = s.spawn(|| scan_wsl_caches(distros));
         (h_win.join().unwrap(), h_wsl.join().unwrap())
     });
@@ -898,7 +904,7 @@ fn parse_docker_reclaimed(out: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn scan_docker(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
+pub fn scan_docker(distros: &[Distro], include_windows: bool) -> (Vec<Item>, Vec<String>) {
     let wsl_targets: Vec<&Distro> = distros
         .iter()
         .filter(|d| !d.name.starts_with("docker-desktop"))
@@ -906,10 +912,12 @@ pub fn scan_docker(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
 
     let (win_res, wsl_res) = thread::scope(|s| {
         let h_win = s.spawn(|| {
-            run_cmd(
-                "docker.exe",
-                &["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"],
-            )
+            include_windows.then(|| {
+                run_cmd(
+                    "docker.exe",
+                    &["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"],
+                )
+            })
         });
         let h_wsl: Vec<_> = wsl_targets
             .iter()
@@ -937,7 +945,8 @@ pub fn scan_docker(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
     let note = Some("Removes unused images and build cache. Volumes are kept.".into());
 
     match win_res {
-        Ok((0, out, _)) => {
+        None => {}
+        Some(Ok((0, out, _))) => {
             items.push(Item {
                 id: "docker.win".into(),
                 title: "Docker (Windows)".into(),
@@ -948,12 +957,12 @@ pub fn scan_docker(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
                 note: note.clone(),
             });
         }
-        Ok((_, out, err)) => {
+        Some(Ok((_, out, err))) => {
             let msg = err_text(&out, &err);
             let line = msg.lines().next().unwrap_or("unavailable").trim();
             errors.push(format!("Windows docker.exe: {line}"));
         }
-        Err(e) => errors.push(format!("Windows docker.exe: {e}")),
+        Some(Err(e)) => errors.push(format!("Windows docker.exe: {e}")),
     }
 
     for (distro, res) in wsl_res {

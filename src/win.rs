@@ -1,7 +1,7 @@
 use crate::engine::{CleanResult, DriveInfo, Item, err_result};
 use crate::util::{
-    canon_win, clean_dir_contents, dir_size, err_text, is_reparse_or_symlink, revalidate_win_path,
-    run_cmd, win_paths_eq,
+    build_protected_win, canon_win, check_win, clean_dir_contents, dir_size, err_text,
+    is_reparse_or_symlink, revalidate_win_path, run_cmd, win_paths_eq,
 };
 use std::path::PathBuf;
 use std::{env, fs, thread};
@@ -51,16 +51,24 @@ fn resolve_targets() -> Vec<WinTargetSpec> {
             needs_admin: false,
         });
     }
-    targets.retain(|t| {
-        t.path.is_absolute()
-            && t.path.components().count() > 2
-            && fs::symlink_metadata(&t.path).is_ok_and(|m| !is_reparse_or_symlink(&m))
+    // Resolve first (a redirected %TEMP% junction is legitimate), then check where it lands.
+    // System targets live inside %SystemRoot% and must not be redirected at all; user
+    // targets may be, but the destination must pass the protected-directory rules.
+    let prot = build_protected_win(&[]);
+    targets.retain_mut(|t| {
+        let raw = t.path.to_string_lossy().into_owned();
+        let Some(canon) = canon_win(&raw) else {
+            return false;
+        };
+        let ok = fs::symlink_metadata(&canon).is_ok_and(|m| !is_reparse_or_symlink(&m))
+            && if t.needs_admin {
+                win_paths_eq(&raw, &canon)
+            } else {
+                check_win(&canon, &prot).is_ok()
+            };
+        t.path = PathBuf::from(canon);
+        ok
     });
-    for t in &mut targets {
-        if let Some(canon) = canon_win(&t.path.to_string_lossy()) {
-            t.path = PathBuf::from(canon);
-        }
-    }
     targets
 }
 

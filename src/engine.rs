@@ -176,10 +176,9 @@ fn scan_inner(
     known_distros: Option<&[wsl::Distro]>,
     validated: Option<ValidatedTargets>,
 ) -> ScanReport {
+    // Distros are also needed under --skip-wsl when targets must be checked against their disks.
     let need_distros = known_distros.is_none()
         && (!opts.skip_wsl
-            || opts.dev_caches
-            || opts.docker
             || (validated.is_none() && (!opts.paths.is_empty() || !opts.dev_roots.is_empty())));
 
     let (drive, admin, launched_from_wsl, distro_res) = thread::scope(|s| {
@@ -205,6 +204,7 @@ fn scan_inner(
         None => Vec::new(),
     };
     let distros: &[wsl::Distro] = known_distros.unwrap_or(&owned_distros);
+    let wsl_distros: &[wsl::Distro] = if opts.skip_wsl { &[] } else { distros };
 
     let (path_targets, dev_targets) = if let Some(v) = validated {
         (v.paths, v.dev_roots)
@@ -259,14 +259,14 @@ fn scan_inner(
         });
         let h_caches = s.spawn(|| {
             if opts.dev_caches {
-                dev::scan_caches(distros)
+                dev::scan_caches(wsl_distros, !opts.skip_windows)
             } else {
                 (Vec::new(), Vec::new())
             }
         });
         let h_docker = s.spawn(|| {
             if opts.docker {
-                dev::scan_docker(distros)
+                dev::scan_docker(wsl_distros, !opts.skip_windows)
             } else {
                 (Vec::new(), Vec::new())
             }
@@ -359,7 +359,17 @@ pub fn clean(report: &ScanReport, ids: &[String], mut on_item: impl FnMut(ItemEv
         return;
     }
 
-    let reg_vhdxs: Vec<String> = report.wsl_disks.iter().map(|d| d.path.clone()).collect();
+    // Read registered distro disks fresh: the report may predate a new distro or omit
+    // them entirely (--skip-wsl). Registry only, so no WSL VM is started.
+    let mut reg_vhdxs: Vec<String> = report.wsl_disks.iter().map(|d| d.path.clone()).collect();
+    if let Ok(distros) = wsl::discover_distros() {
+        reg_vhdxs.extend(
+            distros
+                .into_iter()
+                .filter(|d| d.has_vhdx)
+                .map(|d| d.vhdx_path),
+        );
+    }
     let prot = build_protected_win(&reg_vhdxs);
     let mut homes: HashMap<String, Vec<String>> = HashMap::new();
     let mut touched_distros: Vec<String> = Vec::new();
