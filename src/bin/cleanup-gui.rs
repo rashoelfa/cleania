@@ -163,7 +163,8 @@ mod win_gui {
     use tao::dpi::{LogicalSize, PhysicalPosition};
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-    use tao::window::{Window, WindowBuilder};
+    use tao::platform::windows::IconExtWindows;
+    use tao::window::{Icon, Window, WindowBuilder};
     use wry::{WebContext, WebViewBuilder};
 
     struct BusyGuard(Arc<AtomicBool>);
@@ -421,6 +422,8 @@ mod win_gui {
             .with_title("Cleanup")
             .with_inner_size(LogicalSize::new(980.0, 700.0))
             .with_min_inner_size(LogicalSize::new(720.0, 520.0))
+            // Resource 1 = assets/cleanup.ico, embedded by build.rs.
+            .with_window_icon(Icon::from_resource(1, None).ok())
             .build(&event_loop)
             .expect("failed to build window");
         center_window(&window);

@@ -26,6 +26,7 @@ Launch `cleanup-gui.exe` from Windows Explorer, PowerShell (`.\cleanup-gui.exe`)
 - **Administrator rights**: if any items require elevation or you want to compact WSL disks, click **Restart as administrator** in the window footer.
 - **WSL compaction**: open `cleanup-gui.exe` from Windows (not from a WSL terminal) so shutting down WSL does not close the launching session.
 - **Settings & WebView2 data**: stored under `%LOCALAPPDATA%\cleanup` (`settings.json` and `webview\`).
+- **Icon**: `assets/cleanup.ico` is embedded into both exes by `build.rs` (via `zig rc`). Regenerate it with `python3 assets/make_icon.py` (needs Pillow).
 
 ## Usage
 
