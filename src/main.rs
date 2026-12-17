@@ -1,22 +1,17 @@
-mod dev;
-mod install;
-mod util;
-mod win;
-mod wsl;
-
+use cleanup::engine::{
+    self, CleanResult, CompactEvent, CompactResult, ItemEvent, ScanOptions, ScanReport,
+};
+use cleanup::install;
+use cleanup::util::{build_protected_win, fmt_size, target_display, validate_one};
+use cleanup::{win, wsl};
 use std::collections::HashMap;
 use std::env;
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use util::{
-    ProtectedWin, Target, canon_win, check_win, check_wsl, classify_target, err_text, fmt_size,
-    precheck_win_raw, run_cmd, strip_win_verbatim,
-};
-use wsl::VhdxResult;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
     apply: bool,
+    json: bool,
     skip_windows: bool,
     skip_wsl: bool,
     skip_compact: bool,
@@ -29,7 +24,7 @@ struct Args {
     help: bool,
 }
 
-const USAGE: &str = "Usage: cleanup.exe [--apply] [--skip-windows] [--skip-wsl] [--skip-compact] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
+const USAGE: &str = "Usage: cleanup.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
 
 fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, String> {
     let mut parsed = Args::default();
@@ -37,6 +32,7 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
     while let Some(arg) = it.next() {
         match arg {
             "--apply" => parsed.apply = true,
+            "--json" => parsed.json = true,
             "--skip-windows" => parsed.skip_windows = true,
             "--skip-wsl" => parsed.skip_wsl = true,
             "--skip-compact" => parsed.skip_compact = true,
@@ -57,6 +53,7 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
         }
     }
     let has_other = parsed.apply
+        || parsed.json
         || parsed.skip_windows
         || parsed.skip_wsl
         || parsed.skip_compact
@@ -69,108 +66,10 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
     if parsed.install && has_other {
         return Err("--install cannot be combined with other flags".into());
     }
+    if parsed.json && parsed.apply {
+        return Err("--json cannot be combined with --apply".into());
+    }
     Ok(parsed)
-}
-
-fn build_protected_win(reg_vhdxs: &[String]) -> ProtectedWin {
-    let env_canon = |k: &str| env::var(k).ok().and_then(|v| canon_win(v.trim()));
-    let mut ancestors: Vec<String> = ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData"]
-        .into_iter()
-        .filter_map(env_canon)
-        .collect();
-    if let Some(u) = canon_win(r"C:\Users") {
-        ancestors.push(u);
-    }
-    let mut vhdxs = Vec::new();
-    for v in reg_vhdxs {
-        let cv = canon_win(v).unwrap_or_else(|| strip_win_verbatim(v));
-        if let Some(p) = Path::new(&cv).parent() {
-            ancestors.push(p.to_string_lossy().into_owned());
-        }
-        vhdxs.push(cv);
-    }
-    let inside = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"]
-        .into_iter()
-        .filter_map(env_canon)
-        .collect();
-    ProtectedWin {
-        ancestors_forbidden: ancestors,
-        inside_forbidden: inside,
-        reg_vhdxs: vhdxs,
-    }
-}
-
-fn wsl_homes(
-    distro: &str,
-    cache: &mut HashMap<String, Vec<String>>,
-) -> Result<Vec<String>, String> {
-    if let Some(h) = cache.get(distro) {
-        return Ok(h.clone());
-    }
-    let cmd = "getent passwd | cut -d: -f6";
-    let (code, out, err) = run_cmd(
-        "wsl.exe",
-        &["-d", distro, "-u", "root", "-e", "sh", "-c", cmd],
-    )?;
-    if code != 0 {
-        return Err(format!(
-            "failed to query homes in {distro}: {}",
-            err_text(&out, &err)
-        ));
-    }
-    let homes: Vec<String> = out
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect();
-    cache.insert(distro.to_string(), homes.clone());
-    Ok(homes)
-}
-
-fn resolve_and_validate(
-    raws: &[String],
-    is_dev: bool,
-    prot: &ProtectedWin,
-    homes_cache: &mut HashMap<String, Vec<String>>,
-) -> Result<Vec<Target>, String> {
-    let mut out = Vec::with_capacity(raws.len());
-    for raw in raws {
-        match classify_target(raw)? {
-            Target::Win(p) => {
-                let s = p.to_string_lossy();
-                precheck_win_raw(&s)?;
-                let canon = canon_win(&s).ok_or_else(|| format!("does not exist: {raw}"))?;
-                check_win(&canon, prot)?;
-                out.push(Target::Win(PathBuf::from(canon)));
-            }
-            Target::Wsl { distro, path } => {
-                let homes = wsl_homes(&distro, homes_cache)?;
-                let sh = "r=$(readlink -f -- \"$1\") && [ -e \"$r\" ] && printf '%s\\n' \"$r\"";
-                let (code, stdout, stderr) = run_cmd(
-                    "wsl.exe",
-                    &[
-                        "-d", &distro, "-u", "root", "-e", "sh", "-c", sh, "sh", &path,
-                    ],
-                )?;
-                if code != 0 || stdout.trim().is_empty() {
-                    let msg = err_text(&stdout, &stderr);
-                    return Err(if msg.is_empty() {
-                        format!("does not exist in {distro}: {path}")
-                    } else {
-                        msg
-                    });
-                }
-                let resolved = stdout.lines().next().unwrap_or("").trim().to_string();
-                check_wsl(&resolved, &homes, is_dev)?;
-                out.push(Target::Wsl {
-                    distro,
-                    path: resolved,
-                });
-            }
-        }
-    }
-    Ok(out)
 }
 
 fn run() -> Result<(), (u8, String)> {
@@ -187,101 +86,241 @@ fn run() -> Result<(), (u8, String)> {
 
     let strict =
         !args.paths.is_empty() || !args.dev_roots.is_empty() || !args.unregister.is_empty();
-    let need_distros =
-        strict || !args.skip_wsl || !args.skip_compact || args.dev_caches || args.docker;
-    let mut distros = if need_distros {
-        match wsl::discover_distros() {
-            Ok(d) => d,
-            Err(e) if strict => return Err((2, format!("WSL discovery failed: {e}"))),
-            Err(e) => {
-                eprintln!("WSL discovery failed: {e}");
-                Vec::new()
-            }
-        }
+    let mut distros = if strict {
+        wsl::discover_distros().map_err(|e| (2, format!("WSL discovery failed: {e}")))?
     } else {
         Vec::new()
     };
 
-    let reg_vhdxs: Vec<String> = distros
-        .iter()
-        .filter(|d| d.has_vhdx)
-        .map(|d| d.vhdx_path.clone())
-        .collect();
-    let prot = build_protected_win(&reg_vhdxs);
-    let mut homes = HashMap::new();
-    let path_targets = resolve_and_validate(&args.paths, false, &prot, &mut homes)
-        .map_err(|e| (2, format!("Refusing target: {e}")))?;
-    let dev_targets = resolve_and_validate(&args.dev_roots, true, &prot, &mut homes)
-        .map_err(|e| (2, format!("Refusing target: {e}")))?;
+    let (norm_paths, norm_devs) = if !args.paths.is_empty() || !args.dev_roots.is_empty() {
+        let reg_vhdxs: Vec<String> = distros
+            .iter()
+            .filter(|d| d.has_vhdx)
+            .map(|d| d.vhdx_path.clone())
+            .collect();
+        let prot = build_protected_win(&reg_vhdxs);
+        let mut homes = HashMap::new();
+        let mut norm_paths = Vec::with_capacity(args.paths.len());
+        for raw in &args.paths {
+            let t = validate_one(raw, false, &prot, &mut homes)
+                .map_err(|e| (2, format!("Refusing target: {e}")))?;
+            norm_paths.push(target_display(&t));
+        }
+        let mut norm_devs = Vec::with_capacity(args.dev_roots.len());
+        for raw in &args.dev_roots {
+            let t = validate_one(raw, true, &prot, &mut homes)
+                .map_err(|e| (2, format!("Refusing target: {e}")))?;
+            norm_devs.push(target_display(&t));
+        }
+        (norm_paths, norm_devs)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
-    let running = env::current_exe()
-        .ok()
-        .and_then(|p| wsl::running_wsl_distro(&p));
-    for name in &args.unregister {
-        if !distros.iter().any(|d| d.name == *name) {
-            return Err((
-                2,
-                format!("Refusing --unregister: '{name}' is not an exact registered WSL distro"),
-            ));
+    if !args.unregister.is_empty() {
+        let running = env::current_exe()
+            .ok()
+            .and_then(|p| wsl::running_wsl_distro(&p));
+        for name in &args.unregister {
+            if !distros.iter().any(|d| d.name == *name) {
+                return Err((
+                    2,
+                    format!(
+                        "Refusing --unregister: '{name}' is not an exact registered WSL distro"
+                    ),
+                ));
+            }
+            if running
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case(name))
+            {
+                return Err((
+                    2,
+                    format!("Refusing --unregister: cannot unregister running distro '{name}'"),
+                ));
+            }
         }
-        if running
-            .as_deref()
-            .is_some_and(|r| r.eq_ignore_ascii_case(name))
-        {
+        if args.apply && wsl::launched_from_wsl() {
             return Err((
                 2,
-                format!("Refusing --unregister: cannot unregister running distro '{name}'"),
+                "Refusing --unregister with --apply when launched from WSL".into(),
             ));
         }
     }
-    if args.apply && !args.unregister.is_empty() && wsl::launched_from_wsl() {
-        return Err((
-            2,
-            "Refusing --unregister with --apply when launched from WSL".into(),
-        ));
-    }
-    if !args.apply {
-        println!("DRY RUN - pass --apply to actually clean");
-    } else if !matches!(run_cmd("fltmc", &[]), Ok((0, _, _))) {
+
+    if args.apply && !engine::is_admin() {
         return Err((1, "--apply needs an elevated (admin) terminal".into()));
     }
 
+    let opts = ScanOptions {
+        dev_roots: norm_devs,
+        paths: norm_paths,
+        dev_caches: args.dev_caches,
+        docker: args.docker,
+    };
+    let mut report = engine::scan(&opts);
+    if args.skip_windows {
+        report.groups.retain(|g| g.id != "windows");
+    }
+    if args.skip_wsl {
+        report.groups.retain(|g| !g.id.starts_with("wsl:"));
+    }
+
+    if args.json {
+        let json = serde_json::to_string_pretty(&report)
+            .map_err(|e| (1, format!("JSON serialization failed: {e}")))?;
+        println!("{json}");
+        return Ok(());
+    }
+
+    if !args.apply {
+        println!("DRY RUN - pass --apply to actually clean");
+    }
     println!(
         "C: free (start): {}",
-        win::c_drive_free()
-            .map(fmt_size)
-            .unwrap_or_else(|| "N/A".into())
+        if report.drive.total_bytes > 0 {
+            fmt_size(report.drive.free_bytes)
+        } else {
+            "N/A".into()
+        }
     );
+
     let unreg_bytes = wsl::unregister_distros(&args.unregister, &mut distros, args.apply);
-    dev::run_paths(&path_targets, args.apply);
-    dev::run_dev(&dev_targets, args.apply);
-    if args.dev_caches {
-        dev::run_dev_caches(&distros, args.apply);
-    }
-    if args.docker {
-        dev::run_docker(&distros, args.apply);
-    }
-    let win_report = (!args.skip_windows).then(|| win::run(args.apply));
-    if !args.skip_wsl {
-        wsl::clean_distros(&distros, args.apply);
-    }
-    let (vhdx_results, compacted) = if args.skip_compact {
-        (Vec::new(), false)
+
+    let mut win_bytes = 0u64;
+    let mut compact_results = Vec::new();
+    let mut compacted = false;
+
+    if !args.apply {
+        print_dry_run(&args, &report);
+        win_bytes = group_bytes(&report, "windows");
+        if !args.skip_compact {
+            compact_results = report
+                .wsl_disks
+                .iter()
+                .map(|d| CompactResult {
+                    distro: d.distro.clone(),
+                    before_bytes: d.file_bytes,
+                    after_bytes: d.file_bytes,
+                    error: None,
+                })
+                .collect();
+        }
     } else {
-        wsl::compact_and_scan_disks(&distros, args.apply)
+        let mut ids = Vec::new();
+        let mut item_group: HashMap<&str, &str> = HashMap::new();
+        let mut item_title: HashMap<&str, (&str, &str)> = HashMap::new();
+        for g in &report.groups {
+            let force_group = (g.id == "docker" && args.docker)
+                || (g.id == "custom" && !args.paths.is_empty())
+                || (g.id == "dev" && !args.dev_roots.is_empty());
+            for item in &g.items {
+                if item.selected || force_group {
+                    ids.push(item.id.clone());
+                    item_group.insert(item.id.as_str(), g.id.as_str());
+                    item_title.insert(
+                        item.id.as_str(),
+                        (item.title.as_str(), item.location.as_str()),
+                    );
+                }
+            }
+        }
+
+        let mut last_section = "";
+        let mut results: Vec<(&str, CleanResult)> = Vec::new();
+        engine::clean(&report, &ids, |ev| match ev {
+            ItemEvent::ItemStarted { .. } => {}
+            ItemEvent::ItemDone { result } => {
+                let gid = item_group.get(result.id.as_str()).copied().unwrap_or("");
+                let section = match gid {
+                    "custom" => "== Custom paths ==",
+                    "dev" => "== Dev artifacts ==",
+                    "caches" => "== Dev caches ==",
+                    "docker" => "== Docker ==",
+                    "windows" => "== Step 1: Windows junk ==",
+                    s if s.starts_with("wsl:") => "== Step 2: WSL distros ==",
+                    _ => "",
+                };
+                if !section.is_empty() && section != last_section {
+                    println!("{section}");
+                    last_section = section;
+                }
+                let (title, loc) = item_title
+                    .get(result.id.as_str())
+                    .copied()
+                    .unwrap_or(("", ""));
+                if gid == "windows" {
+                    win_bytes += result.freed_bytes;
+                }
+                if let Some(err) = &result.error {
+                    println!("  {loc} ({title}): failed ({err})");
+                } else if result.id == "win.recycleBin" {
+                    println!("  Recycle Bin: emptied");
+                } else if result.skipped > 0 {
+                    println!(
+                        "  {loc}  freed {}, {} items skipped (in use)",
+                        fmt_size(result.freed_bytes),
+                        result.skipped
+                    );
+                } else {
+                    println!("  {loc}  freed {}", fmt_size(result.freed_bytes));
+                }
+                results.push((gid, result));
+            }
+        });
+
+        if !args.skip_compact {
+            println!("== Step 3: Compact VHDX ==");
+            compacted = !report.launched_from_wsl && !report.wsl_disks.is_empty();
+            compact_results = engine::compact(|ev| match ev {
+                CompactEvent::ShuttingDownWsl => {
+                    println!("  Shutting down WSL (all distros and WSL terminals will close)");
+                }
+                CompactEvent::DiskStarted { .. } => {}
+                CompactEvent::DiskDone { result } => {
+                    let path = report
+                        .wsl_disks
+                        .iter()
+                        .find(|d| d.distro == result.distro)
+                        .map(|d| d.path.as_str())
+                        .unwrap_or(result.distro.as_str());
+                    if let Some(err) = &result.error {
+                        println!("  {path}: {err}");
+                    } else {
+                        let saved = result.before_bytes.saturating_sub(result.after_bytes);
+                        println!(
+                            "  {path}: {} -> {} (saved {})",
+                            fmt_size(result.before_bytes),
+                            fmt_size(result.after_bytes),
+                            fmt_size(saved)
+                        );
+                    }
+                }
+            });
+            print_other_vm_disks(&report);
+        }
+    }
+
+    let end_drive = if args.apply {
+        engine::drive_info()
+    } else {
+        report.drive.clone()
     };
     println!(
         "C: free (end): {}",
-        win::c_drive_free()
-            .map(fmt_size)
-            .unwrap_or_else(|| "N/A".into())
+        if end_drive.total_bytes > 0 {
+            fmt_size(end_drive.free_bytes)
+        } else {
+            "N/A".into()
+        }
     );
 
     print_summary(
         &args,
-        win_report.as_ref(),
+        &report,
+        win_bytes,
         unreg_bytes,
-        &vhdx_results,
+        &compact_results,
         compacted,
     );
     if let Some(hiber) = win::hiberfil_size() {
@@ -291,6 +330,127 @@ fn run() -> Result<(), (u8, String)> {
         );
     }
     Ok(())
+}
+
+fn group_bytes(report: &ScanReport, id: &str) -> u64 {
+    report
+        .groups
+        .iter()
+        .find(|g| g.id == id)
+        .map(|g| g.items.iter().map(|i| i.bytes).sum())
+        .unwrap_or(0)
+}
+
+fn print_other_vm_disks(report: &ScanReport) {
+    println!("  Other VM disks (report only):");
+    let vmdisks = report.groups.iter().find(|g| g.id == "vmdisks");
+    match vmdisks {
+        Some(g) if !g.items.is_empty() => {
+            for item in &g.items {
+                println!("    {} ({})", item.location, fmt_size(item.bytes));
+            }
+        }
+        _ => println!("    (none)"),
+    }
+}
+
+fn print_dry_run(args: &Args, report: &ScanReport) {
+    if !args.paths.is_empty() {
+        println!("== Custom paths ==");
+        if let Some(g) = report.groups.iter().find(|g| g.id == "custom") {
+            for item in &g.items {
+                println!(
+                    "  {}  would clean ({})",
+                    item.location,
+                    fmt_size(item.bytes)
+                );
+            }
+        }
+    }
+
+    if !args.dev_roots.is_empty() {
+        println!("== Dev artifacts ==");
+        if let Some(g) = report.groups.iter().find(|g| g.id == "dev") {
+            let total: u64 = g.items.iter().map(|i| i.bytes).sum();
+            println!("  {} artifacts, total {}", g.items.len(), fmt_size(total));
+            for item in g.items.iter().take(10) {
+                println!("    {:>9}  {}", fmt_size(item.bytes), item.location);
+            }
+        } else {
+            println!("  0 artifacts, 0 B");
+        }
+    }
+
+    if args.dev_caches {
+        println!("== Dev caches ==");
+        if let Some(g) = report.groups.iter().find(|g| g.id == "caches") {
+            for item in &g.items {
+                println!("  {}  {}", item.location, fmt_size(item.bytes));
+            }
+        } else {
+            println!("  (none present)");
+        }
+    }
+
+    if args.docker {
+        println!("== Docker ==");
+        if let Some(g) = report.groups.iter().find(|g| g.id == "docker") {
+            for item in &g.items {
+                println!("  {}: reclaimable {}", item.title, fmt_size(item.bytes));
+            }
+        }
+    }
+
+    if !args.skip_windows {
+        println!("== Step 1: Windows junk ==");
+        if let Some(g) = report.groups.iter().find(|g| g.id == "windows") {
+            for item in &g.items {
+                if item.id == "win.recycleBin" {
+                    println!("  Recycle Bin: would be emptied ({})", fmt_size(item.bytes));
+                } else {
+                    println!("  {}  {}", item.location, fmt_size(item.bytes));
+                }
+            }
+        }
+    }
+
+    if !args.skip_wsl {
+        println!("== Step 2: WSL distros ==");
+        let non_docker: Vec<_> = report
+            .wsl_disks
+            .iter()
+            .filter(|d| !d.distro.starts_with("docker-desktop"))
+            .collect();
+        if non_docker.is_empty() {
+            println!("  (no WSL2 distros found)");
+        } else {
+            for disk in non_docker {
+                println!("  {}: root used {}", disk.distro, fmt_size(disk.used_bytes));
+                let gid = format!("wsl:{}", disk.distro);
+                if let Some(g) = report.groups.iter().find(|g| g.id == gid) {
+                    for item in &g.items {
+                        println!("    {:>9}  {}", fmt_size(item.bytes), item.title);
+                    }
+                }
+            }
+        }
+    }
+
+    if !args.skip_compact {
+        println!("== Step 3: Compact VHDX ==");
+        for disk in &report.wsl_disks {
+            println!(
+                "  would compact {} ({})",
+                disk.path,
+                fmt_size(disk.file_bytes)
+            );
+        }
+        print_other_vm_disks(report);
+    }
+
+    for err in &report.errors {
+        eprintln!("  warning: {err}");
+    }
 }
 
 fn main() -> ExitCode {
@@ -305,26 +465,24 @@ fn main() -> ExitCode {
 
 fn print_summary(
     args: &Args,
-    win_report: Option<&win::WinReport>,
+    report: &ScanReport,
+    win_bytes: u64,
     unreg_bytes: u64,
-    vhdxs: &[VhdxResult],
+    compact_results: &[CompactResult],
     compacted: bool,
 ) {
     println!("== Summary ==");
-    let win_bytes = match win_report {
-        Some(w) => {
-            let lbl = if args.apply {
-                "Windows freed"
-            } else {
-                "Windows reclaimable"
-            };
-            println!("  {lbl}: {}", fmt_size(w.total_bytes));
-            w.total_bytes
-        }
-        None => {
-            println!("  Windows: skipped");
-            0
-        }
+    let win_total = if args.skip_windows {
+        println!("  Windows: skipped");
+        0
+    } else {
+        let lbl = if args.apply {
+            "Windows freed"
+        } else {
+            "Windows reclaimable"
+        };
+        println!("  {lbl}: {}", fmt_size(win_bytes));
+        win_bytes
     };
     if unreg_bytes > 0 {
         let lbl = if args.apply {
@@ -335,21 +493,27 @@ fn print_summary(
         println!("  {lbl}: {}", fmt_size(unreg_bytes));
     }
     let mut vhdx_saved = 0u64;
-    if !vhdxs.is_empty() {
+    if !compact_results.is_empty() {
         println!("  VHDX compaction:");
-        for v in vhdxs {
+        for v in compact_results {
+            let path = report
+                .wsl_disks
+                .iter()
+                .find(|d| d.distro == v.distro)
+                .map(|d| d.path.as_str())
+                .unwrap_or(v.distro.as_str());
             if let Some(err) = &v.error {
-                println!("    {}: {err}", v.path);
-            } else if let Some(after) = v.after {
-                let saved = v.before.saturating_sub(after);
+                println!("    {path}: {err}");
+            } else if args.apply {
+                let saved = v.before_bytes.saturating_sub(v.after_bytes);
                 vhdx_saved += saved;
-                println!("    {}: saved {}", v.path, fmt_size(saved));
+                println!("    {path}: saved {}", fmt_size(saved));
             } else {
-                println!("    {}: {} (dry-run)", v.path, fmt_size(v.before));
+                println!("    {path}: {} (dry-run)", fmt_size(v.before_bytes));
             }
         }
     }
-    let total = win_bytes + if args.apply { vhdx_saved } else { 0 } + unreg_bytes;
+    let total = win_total + if args.apply { vhdx_saved } else { 0 } + unreg_bytes;
     let label = if args.apply {
         "Total freed on C:"
     } else {
@@ -364,6 +528,10 @@ fn print_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cleanup::util::{
+        ProtectedWin, Target, check_win, check_wsl, classify_target, precheck_win_raw,
+    };
+    use std::path::Path;
 
     #[test]
     fn test_parse_args() {
@@ -387,6 +555,7 @@ mod tests {
             ]),
             Ok(Args {
                 apply: true,
+                json: false,
                 skip_windows: true,
                 skip_wsl: true,
                 skip_compact: true,
@@ -400,6 +569,14 @@ mod tests {
             })
         );
         assert_eq!(
+            parse_args(["--json", "--dev-caches"]),
+            Ok(Args {
+                json: true,
+                dev_caches: true,
+                ..Args::default()
+            })
+        );
+        assert_eq!(
             parse_args(["--install"]),
             Ok(Args {
                 install: true,
@@ -409,6 +586,8 @@ mod tests {
         for bad in [
             &["--install", "--apply"][..],
             &["--install", "--skip-windows"],
+            &["--install", "--json"],
+            &["--json", "--apply"],
             &["--bogus"],
             &["--path"],
         ] {

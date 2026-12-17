@@ -25,11 +25,14 @@ Run from an **elevated (Administrator) PowerShell** on Windows (dry-run and `--i
 # Dry-run (default: measures only, deletes nothing)
 .\cleanup.exe
 
+# Machine-readable JSON scan report
+.\cleanup.exe --json
+
 # Install to %LOCALAPPDATA%\Programs\cleanup and add to user PATH
 .\cleanup.exe --install
 
 # Full syntax
-.\cleanup.exe [--apply] [--skip-windows] [--skip-wsl] [--skip-compact] `
+.\cleanup.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] `
   [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] `
   [--unregister <distro>]... [--install] [-h|--help]
 ```

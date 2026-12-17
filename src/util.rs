@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::env;
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -460,4 +461,108 @@ pub fn check_wsl(resolved: &str, homes: &[String], is_dev: bool) -> Result<(), S
         }
     }
     Ok(())
+}
+
+pub fn build_protected_win(reg_vhdxs: &[String]) -> ProtectedWin {
+    let env_canon = |k: &str| env::var(k).ok().and_then(|v| canon_win(v.trim()));
+    let mut ancestors: Vec<String> = ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData"]
+        .into_iter()
+        .filter_map(env_canon)
+        .collect();
+    if let Some(u) = canon_win(r"C:\Users") {
+        ancestors.push(u);
+    }
+    let mut vhdxs = Vec::new();
+    for v in reg_vhdxs {
+        let cv = canon_win(v).unwrap_or_else(|| strip_win_verbatim(v));
+        if let Some(p) = Path::new(&cv).parent() {
+            ancestors.push(p.to_string_lossy().into_owned());
+        }
+        vhdxs.push(cv);
+    }
+    let inside = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(env_canon)
+        .collect();
+    ProtectedWin {
+        ancestors_forbidden: ancestors,
+        inside_forbidden: inside,
+        reg_vhdxs: vhdxs,
+    }
+}
+
+pub fn wsl_homes(
+    distro: &str,
+    cache: &mut HashMap<String, Vec<String>>,
+) -> Result<Vec<String>, String> {
+    if let Some(h) = cache.get(distro) {
+        return Ok(h.clone());
+    }
+    let cmd = "getent passwd | cut -d: -f6";
+    let (code, out, err) = run_cmd(
+        "wsl.exe",
+        &["-d", distro, "-u", "root", "-e", "sh", "-c", cmd],
+    )?;
+    if code != 0 {
+        return Err(format!(
+            "failed to query homes in {distro}: {}",
+            err_text(&out, &err)
+        ));
+    }
+    let homes: Vec<String> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    cache.insert(distro.to_string(), homes.clone());
+    Ok(homes)
+}
+
+pub fn validate_one(
+    raw: &str,
+    is_dev: bool,
+    prot: &ProtectedWin,
+    homes_cache: &mut HashMap<String, Vec<String>>,
+) -> Result<Target, String> {
+    match classify_target(raw)? {
+        Target::Win(p) => {
+            let s = p.to_string_lossy();
+            precheck_win_raw(&s)?;
+            let canon = canon_win(&s).ok_or_else(|| format!("does not exist: {raw}"))?;
+            check_win(&canon, prot)?;
+            Ok(Target::Win(PathBuf::from(canon)))
+        }
+        Target::Wsl { distro, path } => {
+            let homes = wsl_homes(&distro, homes_cache)?;
+            let sh = "r=$(readlink -f -- \"$1\") && [ -e \"$r\" ] && printf '%s\\n' \"$r\"";
+            let (code, stdout, stderr) = run_cmd(
+                "wsl.exe",
+                &[
+                    "-d", &distro, "-u", "root", "-e", "sh", "-c", sh, "sh", &path,
+                ],
+            )?;
+            if code != 0 || stdout.trim().is_empty() {
+                let msg = err_text(&stdout, &stderr);
+                return Err(if msg.is_empty() {
+                    format!("does not exist in {distro}: {path}")
+                } else {
+                    msg
+                });
+            }
+            let resolved = stdout.lines().next().unwrap_or("").trim().to_string();
+            check_wsl(&resolved, &homes, is_dev)?;
+            Ok(Target::Wsl {
+                distro,
+                path: resolved,
+            })
+        }
+    }
+}
+
+pub fn target_display(t: &Target) -> String {
+    match t {
+        Target::Win(p) => p.to_string_lossy().into_owned(),
+        Target::Wsl { distro, path } => format!("wsl:{distro}:{path}"),
+    }
 }

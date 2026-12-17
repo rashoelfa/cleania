@@ -1,0 +1,431 @@
+use crate::util::{Target, build_protected_win, target_display, validate_one};
+use crate::{dev, win, wsl};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::thread;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScanOptions {
+    pub dev_roots: Vec<String>,
+    pub paths: Vec<String>,
+    pub dev_caches: bool,
+    pub docker: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveInfo {
+    pub letter: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    pub location: String,
+    pub bytes: u64,
+    pub selected: bool,
+    pub needs_admin: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub id: String,
+    pub title: String,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WslDisk {
+    pub distro: String,
+    pub path: String,
+    pub file_bytes: u64,
+    pub used_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanReport {
+    pub drive: DriveInfo,
+    pub admin: bool,
+    pub launched_from_wsl: bool,
+    pub groups: Vec<Group>,
+    pub wsl_disks: Vec<WslDisk>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanResult {
+    pub id: String,
+    pub freed_bytes: u64,
+    pub skipped: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactResult {
+    pub distro: String,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ItemEvent {
+    ItemStarted { id: String },
+    ItemDone { result: CleanResult },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompactEvent {
+    ShuttingDownWsl,
+    DiskStarted { distro: String, path: String },
+    DiskDone { result: CompactResult },
+}
+
+pub fn is_admin() -> bool {
+    win::is_admin()
+}
+
+pub fn drive_info() -> DriveInfo {
+    win::drive_info()
+}
+
+pub fn validate_target(raw: &str, for_dev: bool) -> Result<String, String> {
+    let distros = wsl::discover_distros().map_err(|e| format!("WSL discovery failed: {e}"))?;
+    let reg_vhdxs: Vec<String> = distros
+        .iter()
+        .filter(|d| d.has_vhdx)
+        .map(|d| d.vhdx_path.clone())
+        .collect();
+    let prot = build_protected_win(&reg_vhdxs);
+    let mut homes = HashMap::new();
+    let target = validate_one(raw, for_dev, &prot, &mut homes)?;
+    Ok(target_display(&target))
+}
+
+pub fn scan(opts: &ScanOptions) -> ScanReport {
+    let (drive, admin, launched_from_wsl, distro_res) = thread::scope(|s| {
+        let h_drive = s.spawn(win::drive_info);
+        let h_admin = s.spawn(win::is_admin);
+        let h_wsl = s.spawn(wsl::launched_from_wsl);
+        let h_distros = s.spawn(wsl::discover_distros);
+        (
+            h_drive.join().unwrap(),
+            h_admin.join().unwrap(),
+            h_wsl.join().unwrap(),
+            h_distros.join().unwrap(),
+        )
+    });
+
+    let mut errors = Vec::new();
+    let distros = match distro_res {
+        Ok(d) => d,
+        Err(e) => {
+            errors.push(format!("WSL discovery failed: {e}"));
+            Vec::new()
+        }
+    };
+
+    let reg_vhdxs: Vec<String> = distros
+        .iter()
+        .filter(|d| d.has_vhdx)
+        .map(|d| d.vhdx_path.clone())
+        .collect();
+    let prot = build_protected_win(&reg_vhdxs);
+    let mut homes = HashMap::new();
+
+    let mut path_targets: Vec<Target> = Vec::new();
+    for raw in &opts.paths {
+        match validate_one(raw, false, &prot, &mut homes) {
+            Ok(t) => path_targets.push(t),
+            Err(e) => errors.push(format!("Refusing target '{raw}': {e}")),
+        }
+    }
+    let mut dev_targets: Vec<Target> = Vec::new();
+    for raw in &opts.dev_roots {
+        match validate_one(raw, true, &prot, &mut homes) {
+            Ok(t) => dev_targets.push(t),
+            Err(e) => errors.push(format!("Refusing target '{raw}': {e}")),
+        }
+    }
+
+    let (win_items, wsl_scan, dev_res, caches_res, docker_res, paths_res) = thread::scope(|s| {
+        let h_win = s.spawn(win::scan_items);
+        let h_wsl = s.spawn(|| wsl::scan_wsl(&distros));
+        let h_dev = s.spawn(|| {
+            if dev_targets.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                dev::scan_dev(&dev_targets)
+            }
+        });
+        let h_caches = s.spawn(|| {
+            if opts.dev_caches {
+                dev::scan_caches(&distros)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        });
+        let h_docker = s.spawn(|| {
+            if opts.docker {
+                dev::scan_docker(&distros)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        });
+        let h_paths = s.spawn(|| {
+            if path_targets.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                dev::scan_paths(&path_targets)
+            }
+        });
+        (
+            h_win.join().unwrap(),
+            h_wsl.join().unwrap(),
+            h_dev.join().unwrap(),
+            h_caches.join().unwrap(),
+            h_docker.join().unwrap(),
+            h_paths.join().unwrap(),
+        )
+    });
+
+    let mut groups = Vec::new();
+    if !win_items.is_empty() {
+        groups.push(Group {
+            id: "windows".into(),
+            title: "Windows".into(),
+            items: win_items,
+        });
+    }
+    for g in wsl_scan.groups {
+        if !g.items.is_empty() {
+            groups.push(g);
+        }
+    }
+    if !dev_res.0.is_empty() {
+        groups.push(Group {
+            id: "dev".into(),
+            title: "Project build folders".into(),
+            items: dev_res.0,
+        });
+    }
+    if !caches_res.0.is_empty() {
+        groups.push(Group {
+            id: "caches".into(),
+            title: "Package caches".into(),
+            items: caches_res.0,
+        });
+    }
+    if !docker_res.0.is_empty() {
+        groups.push(Group {
+            id: "docker".into(),
+            title: "Docker".into(),
+            items: docker_res.0,
+        });
+    }
+    if !paths_res.0.is_empty() {
+        groups.push(Group {
+            id: "custom".into(),
+            title: "Your selections".into(),
+            items: paths_res.0,
+        });
+    }
+    if !wsl_scan.vmdisks.is_empty() {
+        groups.push(Group {
+            id: "vmdisks".into(),
+            title: "Other VM disks".into(),
+            items: wsl_scan.vmdisks,
+        });
+    }
+
+    errors.extend(wsl_scan.errors);
+    errors.extend(dev_res.1);
+    errors.extend(caches_res.1);
+    errors.extend(docker_res.1);
+    errors.extend(paths_res.1);
+
+    ScanReport {
+        drive,
+        admin,
+        launched_from_wsl,
+        groups,
+        wsl_disks: wsl_scan.disks,
+        errors,
+    }
+}
+
+pub fn clean(report: &ScanReport, ids: &[String], mut on_item: impl FnMut(ItemEvent)) {
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if wanted.is_empty() {
+        return;
+    }
+
+    let reg_vhdxs: Vec<String> = report.wsl_disks.iter().map(|d| d.path.clone()).collect();
+    let prot = build_protected_win(&reg_vhdxs);
+    let mut homes: HashMap<String, Vec<String>> = HashMap::new();
+    let mut touched_distros: Vec<String> = Vec::new();
+    let mut seen_distros: HashSet<String> = HashSet::new();
+
+    let mut run_group = |group_id: &str, pnpm_only: Option<bool>| {
+        for group in &report.groups {
+            let matches_group = if group_id == "wsl:" {
+                group.id.starts_with("wsl:")
+            } else {
+                group.id == group_id
+            };
+            if !matches_group {
+                continue;
+            }
+            for item in &group.items {
+                if !wanted.contains(item.id.as_str()) {
+                    continue;
+                }
+                if let Some(want_pnpm) = pnpm_only {
+                    let is_pnpm = item.id.ends_with(".pnpm");
+                    if is_pnpm != want_pnpm {
+                        continue;
+                    }
+                }
+                on_item(ItemEvent::ItemStarted {
+                    id: item.id.clone(),
+                });
+                let result = match group.id.as_str() {
+                    "custom" => dev::clean_custom_item(item, &prot, &mut homes),
+                    "dev" => dev::clean_dev_item(item, &prot, &mut homes),
+                    "caches" => dev::clean_cache_item(item, &prot, &mut homes),
+                    "docker" => dev::clean_docker_item(item),
+                    "windows" => win::clean_item(item),
+                    "vmdisks" => dev::clean_vmdisk_item(item, &prot),
+                    id if id.starts_with("wsl:") => wsl::clean_item(item),
+                    _ => CleanResult {
+                        id: item.id.clone(),
+                        freed_bytes: 0,
+                        skipped: 0,
+                        error: Some(format!("unknown group: {}", group.id)),
+                    },
+                };
+                if result.error.is_none()
+                    && let Some(distro) = item_wsl_distro(&group.id, item)
+                    && seen_distros.insert(distro.clone())
+                {
+                    touched_distros.push(distro);
+                }
+                on_item(ItemEvent::ItemDone { result });
+            }
+        }
+    };
+
+    // Execution order: custom -> dev -> caches (pnpm prune last) -> docker -> windows -> wsl -> vmdisks
+    run_group("custom", None);
+    run_group("dev", None);
+    run_group("caches", Some(false));
+    run_group("caches", Some(true));
+    run_group("docker", None);
+    run_group("windows", None);
+    run_group("wsl:", None);
+    run_group("vmdisks", None);
+
+    for distro in &touched_distros {
+        wsl::fstrim_distro(distro);
+    }
+}
+
+fn item_wsl_distro(group_id: &str, item: &Item) -> Option<String> {
+    if let Some(d) = group_id.strip_prefix("wsl:") {
+        return Some(d.to_string());
+    }
+    if let Some(rest) = item.location.strip_prefix("wsl:") {
+        let (distro, _) = rest.split_once(':')?;
+        if group_id != "docker" {
+            return Some(distro.to_string());
+        }
+    }
+    None
+}
+
+pub fn compact(on_event: impl FnMut(CompactEvent)) -> Vec<CompactResult> {
+    let Ok(distros) = wsl::discover_distros() else {
+        return Vec::new();
+    };
+    wsl::compact_all(&distros, on_event)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_scan_report_serde_round_trip() {
+        let report = ScanReport {
+            drive: DriveInfo {
+                letter: "C:".into(),
+                total_bytes: 511_101_108_224,
+                free_bytes: 31_782_305_792,
+            },
+            admin: false,
+            launched_from_wsl: true,
+            groups: vec![Group {
+                id: "windows".into(),
+                title: "Windows".into(),
+                items: vec![Item {
+                    id: "win.temp".into(),
+                    title: "Temporary files".into(),
+                    location: r"C:\Users\me\AppData\Local\Temp".into(),
+                    bytes: 4_294_967_296,
+                    selected: true,
+                    needs_admin: false,
+                    note: None,
+                }],
+            }],
+            wsl_disks: vec![WslDisk {
+                distro: "Ubuntu-24.04".into(),
+                path: r"C:\Users\me\AppData\Local\wsl\ext4.vhdx".into(),
+                file_bytes: 109_521_666_048,
+                used_bytes: 67_967_057_920,
+            }],
+            errors: vec!["Ubuntu-24.04: docker daemon not running".into()],
+        };
+
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("\"totalBytes\":511101108224"));
+        assert!(json.contains("\"freeBytes\":31782305792"));
+        assert!(json.contains("\"launchedFromWsl\":true"));
+        assert!(json.contains("\"needsAdmin\":false"));
+        assert!(json.contains("\"note\":null"));
+        assert!(json.contains("\"wslDisks\""));
+        assert!(json.contains("\"fileBytes\":109521666048"));
+        assert!(json.contains("\"usedBytes\":67967057920"));
+
+        let decoded: ScanReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, report);
+    }
+
+    #[test]
+    fn test_scan_options_default_and_camel_case() {
+        let json = r#"{"devRoots":["C:\\code"],"paths":[],"devCaches":true,"docker":false}"#;
+        let opts: ScanOptions = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            opts,
+            ScanOptions {
+                dev_roots: vec![r"C:\code".into()],
+                paths: vec![],
+                dev_caches: true,
+                docker: false,
+            }
+        );
+        let partial: ScanOptions = serde_json::from_str("{}").unwrap();
+        assert_eq!(partial, ScanOptions::default());
+    }
+}

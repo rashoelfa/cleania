@@ -1,32 +1,189 @@
+use crate::engine::{CleanResult, Item};
 use crate::util::{
-    CleanStats, CmdResult, Target, clean_dir_contents, delete_entry, dir_size, err_text, fmt_size,
-    is_reparse_or_symlink, par_walk, run_cmd, single_thread_dir_size,
+    CleanStats, ProtectedWin, Target, canon_win, check_win, check_wsl, classify_target,
+    clean_dir_contents, delete_entry, dir_size, err_text, is_reparse_or_symlink, par_walk,
+    precheck_win_raw, run_cmd, single_thread_dir_size, wsl_homes,
 };
 use crate::wsl::Distro;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, thread};
 
 const WSL_RECHECK: &str =
     "r=$(readlink -f -- \"$1\"); [ \"$r\" = \"$1\" ] || { echo \"path changed\" >&2; exit 3; }";
 
-pub fn run_paths(targets: &[Target], apply: bool) {
-    if targets.is_empty() {
-        return;
-    }
-    println!("== Custom paths ==");
-    for target in targets {
-        match target {
-            Target::Win(path) => run_win_path(path, apply),
-            Target::Wsl { distro, path } => run_wsl_path(distro, path, apply),
-        }
+fn err_result(id: &str, msg: String) -> CleanResult {
+    CleanResult {
+        id: id.to_string(),
+        freed_bytes: 0,
+        skipped: 0,
+        error: Some(msg),
     }
 }
 
-fn run_win_path(path: &Path, apply: bool) {
-    let display = path.to_string_lossy();
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        println!("  {display}  (not found)");
-        return;
+fn revalidate_win(raw: &str, prot: &ProtectedWin) -> Result<PathBuf, String> {
+    precheck_win_raw(raw)?;
+    let canon = canon_win(raw).ok_or_else(|| format!("does not exist: {raw}"))?;
+    check_win(&canon, prot)?;
+    Ok(PathBuf::from(canon))
+}
+
+fn revalidate_wsl(
+    raw: &str,
+    is_dev: bool,
+    homes: &mut HashMap<String, Vec<String>>,
+) -> Result<(String, String), String> {
+    match classify_target(raw)? {
+        Target::Wsl { distro, path } => {
+            let h = wsl_homes(&distro, homes)?;
+            check_wsl(&path, &h, is_dev)?;
+            Ok((distro, path))
+        }
+        Target::Win(_) => Err(format!("expected WSL target: {raw}")),
+    }
+}
+
+pub fn scan_paths(targets: &[Target]) -> (Vec<Item>, Vec<String>) {
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    let mut seen = HashSet::new();
+
+    for target in targets {
+        match target {
+            Target::Win(path) => {
+                let loc = path.to_string_lossy().into_owned();
+                if !seen.insert(loc.clone()) {
+                    continue;
+                }
+                let Ok(meta) = fs::symlink_metadata(path) else {
+                    errors.push(format!("{loc}: not found"));
+                    continue;
+                };
+                let is_bundle = meta.is_dir()
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|s| s.to_ascii_lowercase().ends_with(".bundle"));
+                let delete_self = !meta.is_dir() || is_bundle || is_reparse_or_symlink(&meta);
+                let bytes = if meta.is_dir() {
+                    dir_size(path)
+                } else {
+                    meta.len()
+                };
+                let title = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&loc)
+                    .to_string();
+                let note = if delete_self {
+                    "Deletes this item."
+                } else {
+                    "Empties folder contents; keeps the folder."
+                };
+                items.push(Item {
+                    id: format!("custom:{loc}"),
+                    title,
+                    location: loc,
+                    bytes,
+                    selected: true,
+                    needs_admin: false,
+                    note: Some(note.into()),
+                });
+            }
+            Target::Wsl { distro, path } => {
+                let loc = format!("wsl:{distro}:{path}");
+                if !seen.insert(loc.clone()) {
+                    continue;
+                }
+                let script = format!("{WSL_RECHECK}\ndu -sb -- \"$1\" 2>/dev/null | cut -f1");
+                match run_cmd(
+                    "wsl.exe",
+                    &[
+                        "-d", distro, "-u", "root", "-e", "sh", "-c", &script, "sh", path,
+                    ],
+                ) {
+                    Ok((0, out, _)) => {
+                        let bytes = out
+                            .lines()
+                            .find_map(|l| l.trim().parse::<u64>().ok())
+                            .unwrap_or(0);
+                        let title = Path::new(path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(path)
+                            .to_string();
+                        items.push(Item {
+                            id: format!("custom:{loc}"),
+                            title,
+                            location: loc,
+                            bytes,
+                            selected: true,
+                            needs_admin: false,
+                            note: None,
+                        });
+                    }
+                    Ok((code, out, err)) => {
+                        errors.push(format!("{loc}: exit {code}: {}", err_text(&out, &err)));
+                    }
+                    Err(e) => errors.push(format!("{loc}: {e}")),
+                }
+            }
+        }
+    }
+    (items, errors)
+}
+
+pub fn clean_custom_item(
+    item: &Item,
+    prot: &ProtectedWin,
+    homes: &mut HashMap<String, Vec<String>>,
+) -> CleanResult {
+    if item.location.starts_with("wsl:") {
+        let (distro, path) = match revalidate_wsl(&item.location, false, homes) {
+            Ok(v) => v,
+            Err(e) => return err_result(&item.id, e),
+        };
+        let script = format!(
+            "{WSL_RECHECK}\n\
+             b=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
+             if [ -d \"$1\" ]; then find \"$1\" -mindepth 1 -delete; else rm -f -- \"$1\"; fi\n\
+             a=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
+             b=${{b:-0}}; a=${{a:-0}}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0"
+        );
+        return match run_cmd(
+            "wsl.exe",
+            &[
+                "-d", &distro, "-u", "root", "-e", "sh", "-c", &script, "sh", &path,
+            ],
+        ) {
+            Ok((0, out, _)) => {
+                let freed_bytes = out
+                    .lines()
+                    .rev()
+                    .find_map(|l| l.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                CleanResult {
+                    id: item.id.clone(),
+                    freed_bytes,
+                    skipped: 0,
+                    error: None,
+                }
+            }
+            Ok((code, out, err)) => {
+                err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err)))
+            }
+            Err(e) => err_result(&item.id, e),
+        };
+    }
+
+    let path = match revalidate_win(&item.location, prot) {
+        Ok(p) => p,
+        Err(e) => return err_result(&item.id, e),
+    };
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return err_result(&item.id, format!("not found: {}", item.location));
     };
     let is_bundle = meta.is_dir()
         && path
@@ -34,85 +191,17 @@ fn run_win_path(path: &Path, apply: bool) {
             .and_then(|n| n.to_str())
             .is_some_and(|s| s.to_ascii_lowercase().ends_with(".bundle"));
     let delete_self = !meta.is_dir() || is_bundle || is_reparse_or_symlink(&meta);
-
-    if apply {
-        let mut stats = CleanStats::default();
-        if delete_self {
-            if delete_entry(path, &mut stats) {
-                println!("  {display}  deleted ({})", fmt_size(stats.freed));
-            } else {
-                println!(
-                    "  {display}  in use, close the app first (freed {}, {} skipped)",
-                    fmt_size(stats.freed),
-                    stats.skipped
-                );
-            }
-        } else {
-            stats = clean_dir_contents(path);
-            if stats.skipped == 0 {
-                println!("  {display}  freed {} (contents)", fmt_size(stats.freed));
-            } else {
-                println!(
-                    "  {display}  freed {}, {} items skipped (in use, close the app first)",
-                    fmt_size(stats.freed),
-                    stats.skipped
-                );
-            }
-        }
+    let mut stats = CleanStats::default();
+    if delete_self {
+        delete_entry(&path, &mut stats);
     } else {
-        let sz = if meta.is_dir() {
-            dir_size(path)
-        } else {
-            meta.len()
-        };
-        let kind = if delete_self {
-            "would delete"
-        } else {
-            "would clean contents"
-        };
-        println!("  {display}  {kind} ({})", fmt_size(sz));
+        stats = clean_dir_contents(&path);
     }
-}
-
-fn run_wsl_path(distro: &str, path: &str, apply: bool) {
-    let script = if apply {
-        format!(
-            "{WSL_RECHECK}\ndu -sh -- \"$1\" 2>/dev/null; if [ -d \"$1\" ]; then find \"$1\" -mindepth 1 -delete; else rm -f -- \"$1\"; fi"
-        )
-    } else {
-        format!("{WSL_RECHECK}\ndu -sh -- \"$1\"")
-    };
-    match run_cmd(
-        "wsl.exe",
-        &[
-            "-d", distro, "-u", "root", "-e", "sh", "-c", &script, "sh", path,
-        ],
-    ) {
-        Ok((0, out, _)) => {
-            let line = out.lines().next().unwrap_or("").trim();
-            println!(
-                "  wsl:{distro}:{path}  {} ({line})",
-                if apply { "cleaned" } else { "would clean" }
-            );
-        }
-        Ok((code, out, err)) => println!(
-            "  wsl:{distro}:{path}  failed (exit {code}): {}",
-            err_text(&out, &err)
-        ),
-        Err(e) => println!("  wsl:{distro}:{path}  failed: {e}"),
-    }
-}
-
-pub fn run_dev(roots: &[Target], apply: bool) {
-    if roots.is_empty() {
-        return;
-    }
-    println!("== Dev artifacts ==");
-    for root in roots {
-        match root {
-            Target::Win(path) => run_dev_win(path, apply),
-            Target::Wsl { distro, path } => run_dev_wsl(distro, path, apply),
-        }
+    CleanResult {
+        id: item.id.clone(),
+        freed_bytes: stats.freed,
+        skipped: stats.skipped,
+        error: None,
     }
 }
 
@@ -147,11 +236,43 @@ fn is_tool_dir(path: &Path) -> bool {
     })
 }
 
-fn run_dev_win(root: &Path, apply: bool) {
+pub fn scan_dev(roots: &[Target]) -> (Vec<Item>, Vec<String>) {
+    let results: Vec<(Vec<Item>, Vec<String>)> = thread::scope(|s| {
+        let handles: Vec<_> = roots
+            .iter()
+            .map(|root| {
+                s.spawn(move || match root {
+                    Target::Win(path) => scan_dev_win(path),
+                    Target::Wsl { distro, path } => scan_dev_wsl(distro, path),
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    let mut seen = HashSet::new();
+    for (its, errs) in results {
+        errors.extend(errs);
+        for it in its {
+            if seen.insert(it.id.clone()) {
+                items.push(it);
+            }
+        }
+    }
+    items.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| a.location.cmp(&b.location))
+    });
+    (items, errors)
+}
+
+fn scan_dev_win(root: &Path) -> (Vec<Item>, Vec<String>) {
     let display = root.to_string_lossy();
     if fs::symlink_metadata(root).is_err() {
-        println!("  {display}: (not found)");
-        return;
+        return (Vec::new(), vec![format!("{display}: not found")]);
     }
     let matched: Vec<PathBuf> = par_walk(
         root,
@@ -168,32 +289,31 @@ fn run_dev_win(root: &Path, apply: bool) {
         },
         |a, b| a.extend(b),
     );
-    if matched.is_empty() {
-        println!("  {display}: 0 artifacts, 0 B");
-        return;
-    }
-
-    let (mut items, mut skip_cnt) = (Vec::with_capacity(matched.len()), 0u64);
-    for p in matched {
-        let bytes = if apply {
-            let mut st = CleanStats::default();
-            delete_entry(&p, &mut st);
-            skip_cnt += st.skipped;
-            st.freed
-        } else {
-            single_thread_dir_size(&p)
-        };
-        items.push((bytes, p.to_string_lossy().into_owned()));
-    }
-    print_dev_summary(&display, items, apply, skip_cnt);
+    let items = matched
+        .into_iter()
+        .map(|p| {
+            let bytes = single_thread_dir_size(&p);
+            let loc = p.to_string_lossy().into_owned();
+            let title = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("artifact")
+                .to_string();
+            Item {
+                id: format!("dev:{loc}"),
+                title,
+                location: loc,
+                bytes,
+                selected: true,
+                needs_admin: false,
+                note: None,
+            }
+        })
+        .collect();
+    (items, Vec::new())
 }
 
-fn run_dev_wsl(distro: &str, root: &str, apply: bool) {
-    let delete_part = if apply {
-        "xargs -0 -r rm -rf -- < \"$tmp\" || true\n"
-    } else {
-        ""
-    };
+fn scan_dev_wsl(distro: &str, root: &str) -> (Vec<Item>, Vec<String>) {
     let script = format!(
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n\
          {WSL_RECHECK}\n\
@@ -208,8 +328,7 @@ fn run_dev_wsl(distro: &str, root: &str, apply: bool) {
            -o -type d -name dist -execdir test -f package.json \\; -prune -print0 \\\n\
            -o -type d \\( -name '.*' -o -iname AppData -o -name node_modules \\) -prune \\\n\
          \\) > \"$tmp\"\n\
-         xargs -0 -r du -sb < \"$tmp\"\n\
-         {delete_part}"
+         xargs -0 -r du -sb < \"$tmp\""
     );
     let label = format!("wsl:{distro}:{root}");
     match run_cmd(
@@ -218,156 +337,230 @@ fn run_dev_wsl(distro: &str, root: &str, apply: bool) {
             "-d", distro, "-u", "root", "-e", "sh", "-c", &script, "sh", root,
         ],
     ) {
-        Ok((0, out, err)) => {
-            if !err.trim().is_empty() {
-                eprintln!("  warning ({label}): {}", err.trim());
-            }
+        Ok((0, out, _)) => {
             let items = out
                 .lines()
                 .filter_map(|l| {
                     let (sz, path) = l.split_once('\t')?;
-                    Some((sz.trim().parse::<u64>().ok()?, path.to_string()))
+                    let bytes = sz.trim().parse::<u64>().ok()?;
+                    let loc = format!("wsl:{distro}:{path}");
+                    let title = Path::new(path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("artifact")
+                        .to_string();
+                    Some(Item {
+                        id: format!("dev:{loc}"),
+                        title,
+                        location: loc,
+                        bytes,
+                        selected: true,
+                        needs_admin: false,
+                        note: None,
+                    })
                 })
                 .collect();
-            print_dev_summary(&label, items, apply, 0);
+            (items, Vec::new())
         }
-        Ok((code, out, err)) => {
-            println!("  {label}: failed (exit {code}): {}", err_text(&out, &err))
-        }
-        Err(e) => println!("  {label}: failed: {e}"),
+        Ok((code, out, err)) => (
+            Vec::new(),
+            vec![format!("{label}: exit {code}: {}", err_text(&out, &err))],
+        ),
+        Err(e) => (Vec::new(), vec![format!("{label}: {e}")]),
     }
 }
 
-fn print_dev_summary(label: &str, mut items: Vec<(u64, String)>, apply: bool, skipped: u64) {
-    let total: u64 = items.iter().map(|(b, _)| *b).sum();
-    let verb = if apply { "freed" } else { "total" };
-    if skipped > 0 {
-        println!(
-            "  {label}: {} artifacts, {verb} {} ({skipped} items skipped)",
-            items.len(),
-            fmt_size(total)
+pub fn clean_dev_item(
+    item: &Item,
+    prot: &ProtectedWin,
+    homes: &mut HashMap<String, Vec<String>>,
+) -> CleanResult {
+    if item.location.starts_with("wsl:") {
+        let (distro, path) = match revalidate_wsl(&item.location, true, homes) {
+            Ok(v) => v,
+            Err(e) => return err_result(&item.id, e),
+        };
+        let script = format!(
+            "{WSL_RECHECK}\n\
+             b=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
+             rm -rf -- \"$1\"\n\
+             [ ! -e \"$1\" ] && echo \"${{b:-0}}\" || echo 0"
         );
-    } else {
-        println!(
-            "  {label}: {} artifacts, {verb} {}",
-            items.len(),
-            fmt_size(total)
-        );
+        return match run_cmd(
+            "wsl.exe",
+            &[
+                "-d", &distro, "-u", "root", "-e", "sh", "-c", &script, "sh", &path,
+            ],
+        ) {
+            Ok((0, out, _)) => {
+                let freed_bytes = out
+                    .lines()
+                    .rev()
+                    .find_map(|l| l.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                CleanResult {
+                    id: item.id.clone(),
+                    freed_bytes,
+                    skipped: 0,
+                    error: None,
+                }
+            }
+            Ok((code, out, err)) => {
+                err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err)))
+            }
+            Err(e) => err_result(&item.id, e),
+        };
     }
-    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    for (sz, path) in items.into_iter().take(10) {
-        println!("    {:>9}  {path}", fmt_size(sz));
+
+    let path = match revalidate_win(&item.location, prot) {
+        Ok(p) => p,
+        Err(e) => return err_result(&item.id, e),
+    };
+    let mut stats = CleanStats::default();
+    delete_entry(&path, &mut stats);
+    CleanResult {
+        id: item.id.clone(),
+        freed_bytes: stats.freed,
+        skipped: stats.skipped,
+        error: None,
     }
 }
 
-pub fn run_dev_caches(distros: &[Distro], apply: bool) {
-    println!("== Dev caches ==");
-    run_win_dev_caches(apply);
-    run_wsl_dev_caches(distros, apply);
+pub fn scan_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
+    let (win_items, (wsl_items, errors)) = thread::scope(|s| {
+        let h_win = s.spawn(scan_win_caches);
+        let h_wsl = s.spawn(|| scan_wsl_caches(distros));
+        (h_win.join().unwrap(), h_wsl.join().unwrap())
+    });
+    let mut items = win_items;
+    items.extend(wsl_items);
+    items.sort_by_key(|i| i.id.ends_with(".pnpm"));
+    (items, errors)
 }
 
-fn run_win_dev_caches(apply: bool) {
+fn scan_win_caches() -> Vec<Item> {
+    struct Spec {
+        id: &'static str,
+        title: &'static str,
+        path: PathBuf,
+        note: Option<&'static str>,
+    }
     let local = env::var("LOCALAPPDATA")
         .ok()
         .filter(|v| !v.trim().is_empty());
     let profile = env::var("USERPROFILE")
         .ok()
         .filter(|v| !v.trim().is_empty());
-    let mut paths: Vec<(PathBuf, bool)> = Vec::new();
+    let mut specs = Vec::new();
     if let Some(l) = &local {
-        paths.push((PathBuf::from(l).join("npm-cache"), false));
-        paths.push((PathBuf::from(l).join("pip").join("Cache"), false));
+        specs.push(Spec {
+            id: "cache.win.npm",
+            title: "npm cache",
+            path: PathBuf::from(l).join("npm-cache"),
+            note: None,
+        });
+        specs.push(Spec {
+            id: "cache.win.pip",
+            title: "pip cache",
+            path: PathBuf::from(l).join("pip").join("Cache"),
+            note: None,
+        });
     }
     if let Some(u) = &profile {
-        paths.push((
-            PathBuf::from(u)
+        specs.push(Spec {
+            id: "cache.win.cargo",
+            title: "Cargo registry cache",
+            path: PathBuf::from(u)
                 .join(".cargo")
                 .join("registry")
                 .join("cache"),
-            false,
-        ));
+            note: None,
+        });
     }
     if let Some(l) = &local {
-        paths.push((PathBuf::from(l).join("pnpm").join("store"), true));
+        specs.push(Spec {
+            id: "cache.win.pnpm",
+            title: "pnpm store",
+            path: PathBuf::from(l).join("pnpm").join("store"),
+            note: Some("Runs pnpm store prune."),
+        });
     }
-    let present: Vec<(PathBuf, bool)> = paths
-        .into_iter()
-        .filter(|(p, _)| fs::symlink_metadata(p).is_ok())
-        .collect();
-    if present.is_empty() {
-        println!("  Windows: (none present)");
-        return;
-    }
+    specs.retain(|sp| fs::symlink_metadata(&sp.path).is_ok());
 
-    let results: Vec<(String, String)> = thread::scope(|s| {
-        let hs: Vec<_> = present
-            .iter()
-            .map(|(path, is_pnpm)| {
+    thread::scope(|s| {
+        let handles: Vec<_> = specs
+            .into_iter()
+            .map(|sp| {
                 s.spawn(move || {
-                    let disp = path.to_string_lossy().into_owned();
-                    let msg = if !apply {
-                        fmt_size(dir_size(path))
-                    } else if *is_pnpm {
-                        if run_cmd("cmd", &["/C", "where pnpm >nul 2>nul"])
-                            .is_ok_and(|(c, _, _)| c == 0)
-                        {
-                            match run_cmd("cmd", &["/C", "pnpm store prune"]) {
-                                Ok((0, _, _)) => "pnpm store pruned".into(),
-                                Ok((c, o, e)) => {
-                                    format!("pnpm store prune exit {c}: {}", err_text(&o, &e))
-                                }
-                                Err(e) => e,
-                            }
-                        } else {
-                            "pnpm not found, skipped".into()
-                        }
-                    } else {
-                        let st = clean_dir_contents(path);
-                        format!("freed {}, {} skipped", fmt_size(st.freed), st.skipped)
-                    };
-                    (disp, msg)
+                    let bytes = dir_size(&sp.path);
+                    Item {
+                        id: sp.id.into(),
+                        title: sp.title.into(),
+                        location: sp.path.to_string_lossy().into_owned(),
+                        bytes,
+                        selected: true,
+                        needs_admin: false,
+                        note: sp.note.map(str::to_string),
+                    }
                 })
             })
             .collect();
-        hs.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    for (disp, msg) in results {
-        println!("  {disp}  {msg}");
-    }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    })
 }
 
-fn run_wsl_dev_caches(distros: &[Distro], apply: bool) {
+fn scan_wsl_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
     let targets: Vec<&Distro> = distros
         .iter()
         .filter(|d| !d.name.starts_with("docker-desktop"))
         .collect();
     if targets.is_empty() {
-        return;
+        return (Vec::new(), Vec::new());
     }
-    let script = if apply {
-        "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:$PATH\"\n\
-         for d in \"$HOME\"/.cache/* \"$HOME/.npm/_cacache\" \"$HOME/.npm/_npx\" \
-                  \"$HOME/.cargo/registry/cache\" \"$HOME/.cargo/registry/src\" \"$HOME/.cargo/git/checkouts\"; do\n\
-           [ -e \"$d\" ] || continue\n\
-           sz=$(du -sh \"$d\" 2>/dev/null | cut -f1)\n\
-           rm -rf -- \"$d\" && echo \"cleaned $d ($sz)\"\n\
-         done\n\
-         if command -v uv >/dev/null 2>&1; then uv cache clean 2>&1; fi\n\
-         if command -v pnpm >/dev/null 2>&1; then pnpm store prune 2>&1; fi\n\
-         true"
-    } else {
-        "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:$PATH\"\n\
-         for d in \"$HOME\"/.cache/* \"$HOME/.npm/_cacache\" \"$HOME/.npm/_npx\" \
-                  \"$HOME/.cargo/registry/cache\" \"$HOME/.cargo/registry/src\" \"$HOME/.cargo/git/checkouts\"; do\n\
-           [ -e \"$d\" ] && du -sh -- \"$d\" 2>/dev/null\n\
-         done\n\
-         if command -v uv >/dev/null 2>&1; then uvd=$(uv cache dir 2>/dev/null); [ -d \"$uvd\" ] && echo \"uv cache: $(du -sh \"$uvd\" 2>/dev/null | cut -f1)\"; fi\n\
-         if command -v pnpm >/dev/null 2>&1; then ps=$(pnpm store path 2>/dev/null); [ -d \"$ps\" ] && echo \"pnpm store: $(du -sh \"$ps\" 2>/dev/null | cut -f1)\"; fi\n\
-         true"
-    };
+    let script = "\
+        export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:$PATH\"\n\
+        uvd=\"\"\n\
+        if command -v uv >/dev/null 2>&1; then\n\
+          uvd=$(uv cache dir 2>/dev/null || true)\n\
+          [ -n \"$uvd\" ] && uvd=$(readlink -f -- \"$uvd\" 2>/dev/null || printf '%s' \"$uvd\")\n\
+        fi\n\
+        psd=\"\"\n\
+        if command -v pnpm >/dev/null 2>&1; then\n\
+          psd=$(pnpm store path 2>/dev/null || true)\n\
+          [ -n \"$psd\" ] && psd=$(readlink -f -- \"$psd\" 2>/dev/null || printf '%s' \"$psd\")\n\
+        fi\n\
+        for d in \"$HOME\"/.cache/*; do\n\
+          [ -e \"$d\" ] || continue\n\
+          rd=$(readlink -f -- \"$d\" 2>/dev/null || printf '%s' \"$d\")\n\
+          [ -n \"$uvd\" ] && [ \"$rd\" = \"$uvd\" ] && continue\n\
+          [ -n \"$psd\" ] && [ \"$rd\" = \"$psd\" ] && continue\n\
+          b=$(du -sb -- \"$rd\" 2>/dev/null | cut -f1)\n\
+          printf 'dotcache:%s\\t~/.cache/%s\\t%s\\t%s\\n' \"${d##*/}\" \"${d##*/}\" \"${b:-0}\" \"$rd\"\n\
+        done\n\
+        for spec in \\\n\
+          \"npm_cacache:npm cache:$HOME/.npm/_cacache\" \\\n\
+          \"npm_npx:npm npx cache:$HOME/.npm/_npx\" \\\n\
+          \"cargo_cache:Cargo registry cache:$HOME/.cargo/registry/cache\" \\\n\
+          \"cargo_src:Cargo registry src:$HOME/.cargo/registry/src\" \\\n\
+          \"cargo_git:Cargo git checkouts:$HOME/.cargo/git/checkouts\"; do\n\
+          key=${spec%%:*}; rest=${spec#*:}; lbl=${rest%%:*}; p=${rest#*:}\n\
+          [ -e \"$p\" ] || continue\n\
+          rp=$(readlink -f -- \"$p\" 2>/dev/null || printf '%s' \"$p\")\n\
+          b=$(du -sb -- \"$rp\" 2>/dev/null | cut -f1)\n\
+          printf '%s\\t%s\\t%s\\t%s\\n' \"$key\" \"$lbl\" \"${b:-0}\" \"$rp\"\n\
+        done\n\
+        if [ -n \"$uvd\" ] && [ -d \"$uvd\" ]; then\n\
+          b=$(du -sb -- \"$uvd\" 2>/dev/null | cut -f1)\n\
+          printf 'uv\\tuv cache\\t%s\\t%s\\n' \"${b:-0}\" \"$uvd\"\n\
+        fi\n\
+        if [ -n \"$psd\" ] && [ -d \"$psd\" ]; then\n\
+          b=$(du -sb -- \"$psd\" 2>/dev/null | cut -f1)\n\
+          printf 'pnpm\\tpnpm store\\t%s\\t%s\\n' \"${b:-0}\" \"$psd\"\n\
+        fi\n\
+        true";
 
-    let results: Vec<(&str, CmdResult)> = thread::scope(|s| {
-        let hs: Vec<_> = targets
+    let results: Vec<(&str, crate::util::CmdResult)> = thread::scope(|s| {
+        let handles: Vec<_> = targets
             .iter()
             .map(|d| {
                 s.spawn(move || {
@@ -378,81 +571,336 @@ fn run_wsl_dev_caches(distros: &[Distro], apply: bool) {
                 })
             })
             .collect();
-        hs.into_iter().map(|h| h.join().unwrap()).collect()
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    for (name, res) in results {
+
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    for (distro, res) in results {
         match res {
             Ok((0, out, _)) => {
-                println!("  WSL {name}:");
-                let lines: Vec<&str> = out
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .collect();
-                if lines.is_empty() {
-                    println!("    (none)");
-                } else {
-                    for l in lines {
-                        println!("    {l}");
-                    }
+                for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    let mut parts = line.splitn(4, '\t');
+                    let (Some(key), Some(lbl), Some(bytes_s), Some(path)) =
+                        (parts.next(), parts.next(), parts.next(), parts.next())
+                    else {
+                        continue;
+                    };
+                    let bytes = bytes_s.trim().parse::<u64>().unwrap_or(0);
+                    let note = match key {
+                        "pnpm" => Some("Runs pnpm store prune.".into()),
+                        "uv" => Some("Runs uv cache clean.".into()),
+                        _ => None,
+                    };
+                    items.push(Item {
+                        id: format!("cache.wsl.{distro}.{key}"),
+                        title: format!("{distro}: {lbl}"),
+                        location: format!("wsl:{distro}:{path}"),
+                        bytes,
+                        selected: true,
+                        needs_admin: false,
+                        note,
+                    });
                 }
             }
-            Ok((c, out, err)) => {
-                println!("  WSL {name}: failed (exit {c}): {}", err_text(&out, &err))
+            Ok((code, out, err)) => {
+                errors.push(format!(
+                    "{distro}: caches scan exit {code}: {}",
+                    err_text(&out, &err)
+                ));
             }
-            Err(e) => println!("  WSL {name}: failed: {e}"),
+            Err(e) => errors.push(format!("{distro}: caches scan failed: {e}")),
         }
     }
+    (items, errors)
 }
 
-pub fn run_docker(distros: &[Distro], apply: bool) {
-    println!("== Docker ==");
-    let win_args: &[&str] = if apply {
-        &["system", "prune", "-af"]
-    } else {
-        &["system", "df"]
-    };
-    print_docker_res("Windows docker.exe", run_cmd("docker.exe", win_args));
+pub fn clean_cache_item(
+    item: &Item,
+    prot: &ProtectedWin,
+    homes: &mut HashMap<String, Vec<String>>,
+) -> CleanResult {
+    if item.id == "cache.win.pnpm" {
+        if !run_cmd("cmd", &["/C", "where pnpm >nul 2>nul"]).is_ok_and(|(c, _, _)| c == 0) {
+            return err_result(&item.id, "pnpm not found".into());
+        }
+        let store_path = Path::new(&item.location);
+        let before = dir_size(store_path);
+        return match run_cmd("cmd", &["/C", "pnpm store prune"]) {
+            Ok((0, _, _)) => {
+                let after = dir_size(store_path);
+                CleanResult {
+                    id: item.id.clone(),
+                    freed_bytes: before.saturating_sub(after),
+                    skipped: 0,
+                    error: None,
+                }
+            }
+            Ok((c, o, e)) => err_result(&item.id, format!("exit {c}: {}", err_text(&o, &e))),
+            Err(e) => err_result(&item.id, e),
+        };
+    }
 
-    let wsl_cmd = if apply {
-        "command -v docker >/dev/null 2>&1 || exit 0; docker system prune -af"
-    } else {
-        "command -v docker >/dev/null 2>&1 || exit 0; docker system df"
+    if !item.location.starts_with("wsl:") {
+        let path = match revalidate_win(&item.location, prot) {
+            Ok(p) => p,
+            Err(e) => return err_result(&item.id, e),
+        };
+        let st = clean_dir_contents(&path);
+        return CleanResult {
+            id: item.id.clone(),
+            freed_bytes: st.freed,
+            skipped: st.skipped,
+            error: None,
+        };
+    }
+
+    if let Some(rest) = item.id.strip_prefix("cache.wsl.") {
+        if let Some(distro) = rest.strip_suffix(".pnpm") {
+            let script = "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:$PATH\"\n\
+                          ps=$(pnpm store path 2>/dev/null || true)\n\
+                          b=0; [ -n \"$ps\" ] && [ -d \"$ps\" ] && b=$(du -sb -- \"$ps\" 2>/dev/null | cut -f1)\n\
+                          pnpm store prune >/dev/null 2>&1 || exit $?\n\
+                          a=0; [ -n \"$ps\" ] && [ -d \"$ps\" ] && a=$(du -sb -- \"$ps\" 2>/dev/null | cut -f1)\n\
+                          b=${b:-0}; a=${a:-0}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0";
+            return run_wsl_cache_cmd(&item.id, distro, script, &[]);
+        }
+        if let Some(distro) = rest.strip_suffix(".uv") {
+            let script = "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:$PATH\"\n\
+                          uvd=$(uv cache dir 2>/dev/null || true)\n\
+                          b=0; [ -n \"$uvd\" ] && [ -d \"$uvd\" ] && b=$(du -sb -- \"$uvd\" 2>/dev/null | cut -f1)\n\
+                          uv cache clean >/dev/null 2>&1 || exit $?\n\
+                          a=0; [ -n \"$uvd\" ] && [ -d \"$uvd\" ] && a=$(du -sb -- \"$uvd\" 2>/dev/null | cut -f1)\n\
+                          b=${b:-0}; a=${a:-0}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0";
+            return run_wsl_cache_cmd(&item.id, distro, script, &[]);
+        }
+    }
+
+    let (distro, path) = match revalidate_wsl(&item.location, true, homes) {
+        Ok(v) => v,
+        Err(e) => return err_result(&item.id, e),
     };
-    for d in distros
-        .iter()
-        .filter(|d| !d.name.starts_with("docker-desktop"))
-    {
-        print_docker_res(
-            &format!("WSL {}", d.name),
-            run_cmd("wsl.exe", &["-d", &d.name, "-e", "sh", "-c", wsl_cmd]),
-        );
+    let script = format!(
+        "{WSL_RECHECK}\n\
+         b=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
+         rm -rf -- \"$1\"\n\
+         [ ! -e \"$1\" ] && echo \"${{b:-0}}\" || echo 0"
+    );
+    run_wsl_cache_cmd(&item.id, &distro, &script, &["sh", &path])
+}
+
+fn run_wsl_cache_cmd(id: &str, distro: &str, script: &str, extra_args: &[&str]) -> CleanResult {
+    let mut args = vec!["-d", distro, "-e", "sh", "-c", script];
+    args.extend_from_slice(extra_args);
+    match run_cmd("wsl.exe", &args) {
+        Ok((0, out, _)) => {
+            let freed_bytes = out
+                .lines()
+                .rev()
+                .find_map(|l| l.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            CleanResult {
+                id: id.to_string(),
+                freed_bytes,
+                skipped: 0,
+                error: None,
+            }
+        }
+        Ok((code, out, err)) => err_result(id, format!("exit {code}: {}", err_text(&out, &err))),
+        Err(e) => err_result(id, e),
     }
 }
 
-fn print_docker_res(label: &str, res: CmdResult) {
-    match res {
+pub fn parse_docker_size(raw: &str) -> Option<u64> {
+    let s = raw.split('(').next()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let split_idx = s
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(s.len());
+    let num: f64 = s[..split_idx].trim().parse().ok()?;
+    let unit = s[split_idx..].trim();
+    let mult: f64 = match unit {
+        "" | "B" => 1.0,
+        "kB" | "KB" => 1_000.0,
+        "MB" => 1_000_000.0,
+        "GB" => 1_000_000_000.0,
+        "TB" => 1_000_000_000_000.0,
+        "KiB" => 1024.0,
+        "MiB" => 1024.0 * 1024.0,
+        "GiB" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    Some((num * mult).round().max(0.0) as u64)
+}
+
+pub fn parse_docker_df(out: &str) -> u64 {
+    let mut total = 0u64;
+    for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some((kind, reclaimable)) = line.split_once('\t') else {
+            continue;
+        };
+        if kind.trim().eq_ignore_ascii_case("Local Volumes") {
+            continue;
+        }
+        if let Some(b) = parse_docker_size(reclaimable) {
+            total += b;
+        }
+    }
+    total
+}
+
+fn parse_docker_reclaimed(out: &str) -> u64 {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("Total reclaimed space:"))
+        .and_then(parse_docker_size)
+        .unwrap_or(0)
+}
+
+pub fn scan_docker(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
+    let wsl_targets: Vec<&Distro> = distros
+        .iter()
+        .filter(|d| !d.name.starts_with("docker-desktop"))
+        .collect();
+
+    let (win_res, wsl_res) = thread::scope(|s| {
+        let h_win = s.spawn(|| {
+            run_cmd(
+                "docker.exe",
+                &["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"],
+            )
+        });
+        let h_wsl: Vec<_> = wsl_targets
+            .iter()
+            .map(|d| {
+                s.spawn(move || {
+                    let cmd = "command -v docker >/dev/null 2>&1 || { echo '__NO_DOCKER__'; exit 0; }; docker system df --format '{{.Type}}\t{{.Reclaimable}}'";
+                    (
+                        d.name.as_str(),
+                        run_cmd("wsl.exe", &["-d", &d.name, "-e", "sh", "-c", cmd]),
+                    )
+                })
+            })
+            .collect();
+        (
+            h_win.join().unwrap(),
+            h_wsl
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>(),
+        )
+    });
+
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    let note = Some("Removes unused images and build cache. Volumes are kept.".into());
+
+    match win_res {
         Ok((0, out, _)) => {
-            let lines: Vec<&str> = out
-                .lines()
-                .map(str::trim_end)
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            if lines.is_empty() {
-                return;
-            }
-            println!("  {label}:");
-            for l in lines {
-                println!("    {l}");
-            }
+            items.push(Item {
+                id: "docker.win".into(),
+                title: "Docker (Windows)".into(),
+                location: "docker.exe".into(),
+                bytes: parse_docker_df(&out),
+                selected: false,
+                needs_admin: false,
+                note: note.clone(),
+            });
         }
         Ok((_, out, err)) => {
             let msg = err_text(&out, &err);
-            println!(
-                "  {label}: unavailable ({})",
-                msg.lines().next().unwrap_or("").trim()
-            );
+            let line = msg.lines().next().unwrap_or("unavailable").trim();
+            errors.push(format!("Windows docker.exe: {line}"));
         }
-        Err(e) => println!("  {label}: unavailable ({e})"),
+        Err(e) => errors.push(format!("Windows docker.exe: {e}")),
+    }
+
+    for (distro, res) in wsl_res {
+        match res {
+            Ok((0, out, _)) => {
+                if out.lines().any(|l| l.trim() == "__NO_DOCKER__") {
+                    continue;
+                }
+                items.push(Item {
+                    id: format!("docker.wsl.{distro}"),
+                    title: format!("Docker ({distro})"),
+                    location: format!("wsl:{distro}:docker"),
+                    bytes: parse_docker_df(&out),
+                    selected: false,
+                    needs_admin: false,
+                    note: note.clone(),
+                });
+            }
+            Ok((_, out, err)) => {
+                let msg = err_text(&out, &err);
+                let line = msg.lines().next().unwrap_or("unavailable").trim();
+                errors.push(format!("{distro}: {line}"));
+            }
+            Err(e) => errors.push(format!("{distro}: {e}")),
+        }
+    }
+
+    (items, errors)
+}
+
+pub fn clean_docker_item(item: &Item) -> CleanResult {
+    let res = if item.id == "docker.win" {
+        run_cmd("docker.exe", &["system", "prune", "-af"])
+    } else if let Some(distro) = item.id.strip_prefix("docker.wsl.") {
+        run_cmd(
+            "wsl.exe",
+            &["-d", distro, "-e", "sh", "-c", "docker system prune -af"],
+        )
+    } else {
+        return err_result(&item.id, format!("unknown docker item id: {}", item.id));
+    };
+
+    match res {
+        Ok((0, out, _)) => CleanResult {
+            id: item.id.clone(),
+            freed_bytes: parse_docker_reclaimed(&out),
+            skipped: 0,
+            error: None,
+        },
+        Ok((code, out, err)) => {
+            err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err)))
+        }
+        Err(e) => err_result(&item.id, e),
+    }
+}
+
+pub fn clean_vmdisk_item(item: &Item, prot: &ProtectedWin) -> CleanResult {
+    let path = match revalidate_win(&item.location, prot) {
+        Ok(p) => p,
+        Err(e) => return err_result(&item.id, e),
+    };
+    let mut stats = CleanStats::default();
+    delete_entry(&path, &mut stats);
+    CleanResult {
+        id: item.id.clone(),
+        freed_bytes: stats.freed,
+        skipped: stats.skipped,
+        error: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_docker_size_and_df_parsing() {
+        assert_eq!(parse_docker_size("0B"), Some(0));
+        assert_eq!(parse_docker_size("1.5GB (64%)"), Some(1_500_000_000));
+        assert_eq!(parse_docker_size("512MiB"), Some(536_870_912));
+        assert_eq!(parse_docker_size("10kB (100%)"), Some(10_000));
+
+        let df = "Images\t1.5GB (64%)\nContainers\t10MB (100%)\nLocal Volumes\t200MB (40%)\nBuild Cache\t100MB\n";
+        assert_eq!(parse_docker_df(df), 1_610_000_000);
+
+        let pruned = "Deleted Images:\n...\nTotal reclaimed space: 1.25GB\n";
+        assert_eq!(parse_docker_reclaimed(pruned), 1_250_000_000);
     }
 }
