@@ -200,13 +200,13 @@ fn run_dev_wsl(distro: &str, root: &str, apply: bool) {
          [ -d \"$1\" ] || {{ echo \"not a directory: $1\" >&2; exit 1; }}\n\
          tmp=$(mktemp) || exit 1\n\
          trap 'rm -f \"$tmp\"' EXIT\n\
-         find \"$1\" \\( \\\n\
+         find \"$1\" -mindepth 1 \\( \\\n\
            -type d \\( -name .next -o -name .turbo -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache \\) -prune -print0 \\\n\
            -o -type d -name node_modules -execdir test -f package.json \\; -prune -print0 \\\n\
            -o -type d \\( -name .venv -o -name venv \\) -exec test -f {{}}/pyvenv.cfg \\; -prune -print0 \\\n\
            -o -type d -name target -execdir test -f Cargo.toml \\; -prune -print0 \\\n\
            -o -type d -name dist -execdir test -f package.json \\; -prune -print0 \\\n\
-           -o -type d \\( -name '.*' -o -name AppData -o -name node_modules \\) ! -path \"$1\" -prune \\\n\
+           -o -type d \\( -name '.*' -o -iname AppData -o -name node_modules \\) -prune \\\n\
          \\) > \"$tmp\"\n\
          xargs -0 -r du -sb < \"$tmp\"\n\
          {delete_part}"
