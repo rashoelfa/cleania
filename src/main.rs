@@ -1,8 +1,8 @@
 use cleanup::engine::{
-    self, CleanResult, CompactEvent, CompactResult, ItemEvent, ScanOptions, ScanReport,
+    self, CompactEvent, CompactResult, Item, ItemEvent, ScanOptions, ScanReport,
 };
 use cleanup::install;
-use cleanup::util::{build_protected_win, fmt_size, target_display, validate_one};
+use cleanup::util::fmt_size;
 use cleanup::{win, wsl};
 use std::collections::HashMap;
 use std::env;
@@ -15,6 +15,7 @@ struct Args {
     skip_windows: bool,
     skip_wsl: bool,
     skip_compact: bool,
+    recycle_bin: bool,
     paths: Vec<String>,
     dev_roots: Vec<String>,
     dev_caches: bool,
@@ -24,7 +25,7 @@ struct Args {
     help: bool,
 }
 
-const USAGE: &str = "Usage: cleanup.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
+const USAGE: &str = "Usage: cleanup.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
 
 fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, String> {
     let mut parsed = Args::default();
@@ -36,6 +37,7 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
             "--skip-windows" => parsed.skip_windows = true,
             "--skip-wsl" => parsed.skip_wsl = true,
             "--skip-compact" => parsed.skip_compact = true,
+            "--recycle-bin" => parsed.recycle_bin = true,
             "--dev-caches" => parsed.dev_caches = true,
             "--docker" => parsed.docker = true,
             "--install" => parsed.install = true,
@@ -57,6 +59,7 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
         || parsed.skip_windows
         || parsed.skip_wsl
         || parsed.skip_compact
+        || parsed.recycle_bin
         || parsed.dev_caches
         || parsed.docker
         || parsed.help
@@ -92,30 +95,8 @@ fn run() -> Result<(), (u8, String)> {
         Vec::new()
     };
 
-    let (norm_paths, norm_devs) = if !args.paths.is_empty() || !args.dev_roots.is_empty() {
-        let reg_vhdxs: Vec<String> = distros
-            .iter()
-            .filter(|d| d.has_vhdx)
-            .map(|d| d.vhdx_path.clone())
-            .collect();
-        let prot = build_protected_win(&reg_vhdxs);
-        let mut homes = HashMap::new();
-        let mut norm_paths = Vec::with_capacity(args.paths.len());
-        for raw in &args.paths {
-            let t = validate_one(raw, false, &prot, &mut homes)
-                .map_err(|e| (2, format!("Refusing target: {e}")))?;
-            norm_paths.push(target_display(&t));
-        }
-        let mut norm_devs = Vec::with_capacity(args.dev_roots.len());
-        for raw in &args.dev_roots {
-            let t = validate_one(raw, true, &prot, &mut homes)
-                .map_err(|e| (2, format!("Refusing target: {e}")))?;
-            norm_devs.push(target_display(&t));
-        }
-        (norm_paths, norm_devs)
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let validated = engine::validate_targets(&args.paths, &args.dev_roots, &distros)
+        .map_err(|e| (2, format!("Refusing target: {e}")))?;
 
     if !args.unregister.is_empty() {
         let running = env::current_exe()
@@ -153,47 +134,44 @@ fn run() -> Result<(), (u8, String)> {
     }
 
     let opts = ScanOptions {
-        dev_roots: norm_devs,
-        paths: norm_paths,
+        dev_roots: args.dev_roots.clone(),
+        paths: args.paths.clone(),
         dev_caches: args.dev_caches,
         docker: args.docker,
+        skip_windows: args.skip_windows,
+        skip_wsl: args.skip_wsl,
     };
-    let mut report = engine::scan(&opts);
-    if args.skip_windows {
-        report.groups.retain(|g| g.id != "windows");
-    }
-    if args.skip_wsl {
-        report.groups.retain(|g| !g.id.starts_with("wsl:"));
-    }
 
     if args.json {
+        let report =
+            engine::scan_with_validated(&opts, strict.then_some(distros.as_slice()), validated);
         let json = serde_json::to_string_pretty(&report)
             .map_err(|e| (1, format!("JSON serialization failed: {e}")))?;
         println!("{json}");
         return Ok(());
     }
 
-    if !args.apply {
-        println!("DRY RUN - pass --apply to actually clean");
-    }
-    println!(
-        "C: free (start): {}",
-        if report.drive.total_bytes > 0 {
-            fmt_size(report.drive.free_bytes)
-        } else {
-            "N/A".into()
-        }
-    );
-
-    let unreg_bytes = wsl::unregister_distros(&args.unregister, &mut distros, args.apply);
-
     let mut win_bytes = 0u64;
     let mut compact_results = Vec::new();
     let mut compacted = false;
+    let unreg_bytes;
+    let report;
 
     if !args.apply {
+        println!("DRY RUN - pass --apply to actually clean");
+        report =
+            engine::scan_with_validated(&opts, strict.then_some(distros.as_slice()), validated);
+        println!(
+            "C: free (start): {}",
+            if report.drive.total_bytes > 0 {
+                fmt_size(report.drive.free_bytes)
+            } else {
+                "N/A".into()
+            }
+        );
+        unreg_bytes = wsl::unregister_distros(&args.unregister, &mut distros, false);
         print_dry_run(&args, &report);
-        win_bytes = group_bytes(&report, "windows");
+        win_bytes = selected_win_bytes(&report, args.recycle_bin);
         if !args.skip_compact {
             compact_results = report
                 .wsl_disks
@@ -207,31 +185,44 @@ fn run() -> Result<(), (u8, String)> {
                 .collect();
         }
     } else {
+        let start_drive = engine::drive_info();
+        println!(
+            "C: free (start): {}",
+            if start_drive.total_bytes > 0 {
+                fmt_size(start_drive.free_bytes)
+            } else {
+                "N/A".into()
+            }
+        );
+        unreg_bytes = wsl::unregister_distros(&args.unregister, &mut distros, true);
+        let known_distros = (strict && args.unregister.is_empty()).then_some(distros.as_slice());
+        report = engine::scan_with_validated(&opts, known_distros, validated);
+
         let mut ids = Vec::new();
-        let mut item_group: HashMap<&str, &str> = HashMap::new();
-        let mut item_title: HashMap<&str, (&str, &str)> = HashMap::new();
+        let mut item_lookup: HashMap<&str, (&str, &Item)> = HashMap::new();
         for g in &report.groups {
             let force_group = (g.id == "docker" && args.docker)
                 || (g.id == "custom" && !args.paths.is_empty())
                 || (g.id == "dev" && !args.dev_roots.is_empty());
             for item in &g.items {
-                if item.selected || force_group {
+                if item.selected
+                    || force_group
+                    || (item.id == "win.recycleBin" && args.recycle_bin)
+                {
                     ids.push(item.id.clone());
-                    item_group.insert(item.id.as_str(), g.id.as_str());
-                    item_title.insert(
-                        item.id.as_str(),
-                        (item.title.as_str(), item.location.as_str()),
-                    );
+                    item_lookup.insert(item.id.as_str(), (g.id.as_str(), item));
                 }
             }
         }
 
         let mut last_section = "";
-        let mut results: Vec<(&str, CleanResult)> = Vec::new();
         engine::clean(&report, &ids, |ev| match ev {
             ItemEvent::ItemStarted { .. } => {}
             ItemEvent::ItemDone { result } => {
-                let gid = item_group.get(result.id.as_str()).copied().unwrap_or("");
+                let (gid, title, loc) = item_lookup
+                    .get(result.id.as_str())
+                    .map(|&(gid, it)| (gid, it.title.as_str(), it.location.as_str()))
+                    .unwrap_or(("", "", ""));
                 let section = match gid {
                     "custom" => "== Custom paths ==",
                     "dev" => "== Dev artifacts ==",
@@ -245,10 +236,6 @@ fn run() -> Result<(), (u8, String)> {
                     println!("{section}");
                     last_section = section;
                 }
-                let (title, loc) = item_title
-                    .get(result.id.as_str())
-                    .copied()
-                    .unwrap_or(("", ""));
                 if gid == "windows" {
                     win_bytes += result.freed_bytes;
                 }
@@ -265,18 +252,15 @@ fn run() -> Result<(), (u8, String)> {
                 } else {
                     println!("  {loc}  freed {}", fmt_size(result.freed_bytes));
                 }
-                results.push((gid, result));
             }
         });
 
         if !args.skip_compact {
             println!("== Step 3: Compact VHDX ==");
-            compacted = !report.launched_from_wsl && !report.wsl_disks.is_empty();
             compact_results = engine::compact(|ev| match ev {
                 CompactEvent::ShuttingDownWsl => {
                     println!("  Shutting down WSL (all distros and WSL terminals will close)");
                 }
-                CompactEvent::DiskStarted { .. } => {}
                 CompactEvent::DiskDone { result } => {
                     let path = report
                         .wsl_disks
@@ -297,8 +281,13 @@ fn run() -> Result<(), (u8, String)> {
                     }
                 }
             });
+            compacted = compact_results.iter().any(|r| r.error.is_none());
             print_other_vm_disks(&report);
         }
+    }
+
+    for err in &report.errors {
+        eprintln!("  warning: {err}");
     }
 
     let end_drive = if args.apply {
@@ -332,12 +321,18 @@ fn run() -> Result<(), (u8, String)> {
     Ok(())
 }
 
-fn group_bytes(report: &ScanReport, id: &str) -> u64 {
+fn selected_win_bytes(report: &ScanReport, recycle_bin: bool) -> u64 {
     report
         .groups
         .iter()
-        .find(|g| g.id == id)
-        .map(|g| g.items.iter().map(|i| i.bytes).sum())
+        .find(|g| g.id == "windows")
+        .map(|g| {
+            g.items
+                .iter()
+                .filter(|i| i.selected || (i.id == "win.recycleBin" && recycle_bin))
+                .map(|i| i.bytes)
+                .sum()
+        })
         .unwrap_or(0)
 }
 
@@ -406,7 +401,14 @@ fn print_dry_run(args: &Args, report: &ScanReport) {
         if let Some(g) = report.groups.iter().find(|g| g.id == "windows") {
             for item in &g.items {
                 if item.id == "win.recycleBin" {
-                    println!("  Recycle Bin: would be emptied ({})", fmt_size(item.bytes));
+                    if args.recycle_bin {
+                        println!("  Recycle Bin: would be emptied ({})", fmt_size(item.bytes));
+                    } else {
+                        println!(
+                            "  Recycle Bin: {} (skipped; pass --recycle-bin to empty)",
+                            fmt_size(item.bytes)
+                        );
+                    }
                 } else {
                     println!("  {}  {}", item.location, fmt_size(item.bytes));
                 }
@@ -446,10 +448,6 @@ fn print_dry_run(args: &Args, report: &ScanReport) {
             );
         }
         print_other_vm_disks(report);
-    }
-
-    for err in &report.errors {
-        eprintln!("  warning: {err}");
     }
 }
 
@@ -542,6 +540,7 @@ mod tests {
                 "--skip-windows",
                 "--skip-wsl",
                 "--skip-compact",
+                "--recycle-bin",
                 "--path",
                 "C:\\tmp",
                 "--path",
@@ -559,6 +558,7 @@ mod tests {
                 skip_windows: true,
                 skip_wsl: true,
                 skip_compact: true,
+                recycle_bin: true,
                 paths: vec!["C:\\tmp".into(), "wsl:Ubuntu:/tmp/a".into()],
                 dev_roots: vec!["C:\\code".into()],
                 dev_caches: true,

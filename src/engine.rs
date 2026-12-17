@@ -11,6 +11,8 @@ pub struct ScanOptions {
     pub paths: Vec<String>,
     pub dev_caches: bool,
     pub docker: bool,
+    pub skip_windows: bool,
+    pub skip_wsl: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,8 +91,52 @@ pub enum ItemEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactEvent {
     ShuttingDownWsl,
-    DiskStarted { distro: String, path: String },
     DiskDone { result: CompactResult },
+}
+
+pub(crate) fn err_result(id: &str, msg: impl Into<String>) -> CleanResult {
+    CleanResult {
+        id: id.to_string(),
+        freed_bytes: 0,
+        skipped: 0,
+        error: Some(msg.into()),
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ValidatedTargets {
+    pub paths: Vec<Target>,
+    pub dev_roots: Vec<Target>,
+}
+
+pub fn validate_targets(
+    paths: &[String],
+    dev_roots: &[String],
+    distros: &[wsl::Distro],
+) -> Result<ValidatedTargets, String> {
+    if paths.is_empty() && dev_roots.is_empty() {
+        return Ok(ValidatedTargets::default());
+    }
+    let reg_vhdxs: Vec<String> = distros
+        .iter()
+        .filter(|d| d.has_vhdx)
+        .map(|d| d.vhdx_path.clone())
+        .collect();
+    let prot = build_protected_win(&reg_vhdxs);
+    let mut homes = HashMap::new();
+    let mut out = ValidatedTargets {
+        paths: Vec::with_capacity(paths.len()),
+        dev_roots: Vec::with_capacity(dev_roots.len()),
+    };
+    for raw in paths {
+        out.paths
+            .push(validate_one(raw, false, &prot, &mut homes)?);
+    }
+    for raw in dev_roots {
+        out.dev_roots
+            .push(validate_one(raw, true, &prot, &mut homes)?);
+    }
+    Ok(out)
 }
 
 pub fn is_admin() -> bool {
@@ -115,54 +161,96 @@ pub fn validate_target(raw: &str, for_dev: bool) -> Result<String, String> {
 }
 
 pub fn scan(opts: &ScanOptions) -> ScanReport {
+    scan_inner(opts, None, None)
+}
+
+pub fn scan_with_validated(
+    opts: &ScanOptions,
+    distros: Option<&[wsl::Distro]>,
+    validated: ValidatedTargets,
+) -> ScanReport {
+    scan_inner(opts, distros, Some(validated))
+}
+
+fn scan_inner(
+    opts: &ScanOptions,
+    known_distros: Option<&[wsl::Distro]>,
+    validated: Option<ValidatedTargets>,
+) -> ScanReport {
+    let need_distros = known_distros.is_none()
+        && (!opts.skip_wsl
+            || opts.dev_caches
+            || opts.docker
+            || (validated.is_none() && (!opts.paths.is_empty() || !opts.dev_roots.is_empty())));
+
     let (drive, admin, launched_from_wsl, distro_res) = thread::scope(|s| {
         let h_drive = s.spawn(win::drive_info);
         let h_admin = s.spawn(win::is_admin);
         let h_wsl = s.spawn(wsl::launched_from_wsl);
-        let h_distros = s.spawn(wsl::discover_distros);
+        let h_distros = need_distros.then(|| s.spawn(wsl::discover_distros));
         (
             h_drive.join().unwrap(),
             h_admin.join().unwrap(),
             h_wsl.join().unwrap(),
-            h_distros.join().unwrap(),
+            h_distros.map(|h| h.join().unwrap()),
         )
     });
 
     let mut errors = Vec::new();
-    let distros = match distro_res {
-        Ok(d) => d,
-        Err(e) => {
+    let owned_distros = match distro_res {
+        Some(Ok(d)) => d,
+        Some(Err(e)) => {
             errors.push(format!("WSL discovery failed: {e}"));
             Vec::new()
         }
+        None => Vec::new(),
+    };
+    let distros: &[wsl::Distro] = known_distros.unwrap_or(&owned_distros);
+
+    let (path_targets, dev_targets) = if let Some(v) = validated {
+        (v.paths, v.dev_roots)
+    } else if opts.paths.is_empty() && opts.dev_roots.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let reg_vhdxs: Vec<String> = distros
+            .iter()
+            .filter(|d| d.has_vhdx)
+            .map(|d| d.vhdx_path.clone())
+            .collect();
+        let prot = build_protected_win(&reg_vhdxs);
+        let mut homes = HashMap::new();
+        let mut path_targets = Vec::new();
+        for raw in &opts.paths {
+            match validate_one(raw, false, &prot, &mut homes) {
+                Ok(t) => path_targets.push(t),
+                Err(e) => errors.push(format!("Refusing target '{raw}': {e}")),
+            }
+        }
+        let mut dev_targets = Vec::new();
+        for raw in &opts.dev_roots {
+            match validate_one(raw, true, &prot, &mut homes) {
+                Ok(t) => dev_targets.push(t),
+                Err(e) => errors.push(format!("Refusing target '{raw}': {e}")),
+            }
+        }
+        (path_targets, dev_targets)
     };
 
-    let reg_vhdxs: Vec<String> = distros
-        .iter()
-        .filter(|d| d.has_vhdx)
-        .map(|d| d.vhdx_path.clone())
-        .collect();
-    let prot = build_protected_win(&reg_vhdxs);
-    let mut homes = HashMap::new();
-
-    let mut path_targets: Vec<Target> = Vec::new();
-    for raw in &opts.paths {
-        match validate_one(raw, false, &prot, &mut homes) {
-            Ok(t) => path_targets.push(t),
-            Err(e) => errors.push(format!("Refusing target '{raw}': {e}")),
-        }
-    }
-    let mut dev_targets: Vec<Target> = Vec::new();
-    for raw in &opts.dev_roots {
-        match validate_one(raw, true, &prot, &mut homes) {
-            Ok(t) => dev_targets.push(t),
-            Err(e) => errors.push(format!("Refusing target '{raw}': {e}")),
-        }
-    }
-
     let (win_items, wsl_scan, dev_res, caches_res, docker_res, paths_res) = thread::scope(|s| {
-        let h_win = s.spawn(win::scan_items);
-        let h_wsl = s.spawn(|| wsl::scan_wsl(&distros));
+        let h_win = s.spawn(|| {
+            if opts.skip_windows {
+                Vec::new()
+            } else {
+                win::scan_items()
+            }
+        });
+        let h_wsl = s.spawn(|| {
+            if opts.skip_wsl {
+                wsl::WslScan::default()
+            } else {
+                wsl::scan_wsl(distros)
+            }
+        });
         let h_dev = s.spawn(|| {
             if dev_targets.is_empty() {
                 (Vec::new(), Vec::new())
@@ -172,14 +260,14 @@ pub fn scan(opts: &ScanOptions) -> ScanReport {
         });
         let h_caches = s.spawn(|| {
             if opts.dev_caches {
-                dev::scan_caches(&distros)
+                dev::scan_caches(distros)
             } else {
                 (Vec::new(), Vec::new())
             }
         });
         let h_docker = s.spawn(|| {
             if opts.docker {
-                dev::scan_docker(&distros)
+                dev::scan_docker(distros)
             } else {
                 (Vec::new(), Vec::new())
             }
@@ -293,7 +381,7 @@ pub fn clean(report: &ScanReport, ids: &[String], mut on_item: impl FnMut(ItemEv
                     continue;
                 }
                 if let Some(want_pnpm) = pnpm_only {
-                    let is_pnpm = item.id.ends_with(".pnpm");
+                    let is_pnpm = dev::is_pnpm_prune_item(item);
                     if is_pnpm != want_pnpm {
                         continue;
                     }
@@ -309,12 +397,7 @@ pub fn clean(report: &ScanReport, ids: &[String], mut on_item: impl FnMut(ItemEv
                     "windows" => win::clean_item(item),
                     "vmdisks" => dev::clean_vmdisk_item(item, &prot),
                     id if id.starts_with("wsl:") => wsl::clean_item(item),
-                    _ => CleanResult {
-                        id: item.id.clone(),
-                        freed_bytes: 0,
-                        skipped: 0,
-                        error: Some(format!("unknown group: {}", group.id)),
-                    },
+                    _ => err_result(&item.id, format!("unknown group: {}", group.id)),
                 };
                 if result.error.is_none()
                     && let Some(distro) = item_wsl_distro(&group.id, item)
@@ -423,8 +506,13 @@ mod tests {
                 paths: vec![],
                 dev_caches: true,
                 docker: false,
+                skip_windows: false,
+                skip_wsl: false,
             }
         );
+        let skip_json = r#"{"skipWindows":true,"skipWsl":true}"#;
+        let skip_opts: ScanOptions = serde_json::from_str(skip_json).unwrap();
+        assert!(skip_opts.skip_windows && skip_opts.skip_wsl);
         let partial: ScanOptions = serde_json::from_str("{}").unwrap();
         assert_eq!(partial, ScanOptions::default());
     }

@@ -371,6 +371,38 @@ pub fn canon_win(raw: &str) -> Option<String> {
         .map(|p| strip_win_verbatim(&p.to_string_lossy()))
 }
 
+pub fn win_paths_eq(a: &str, b: &str) -> bool {
+    let norm = |s: &str| -> String {
+        let stripped = strip_win_verbatim(&s.replace('/', "\\"));
+        let trimmed = stripped.trim_end_matches('\\');
+        if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+            format!("{trimmed}\\").to_ascii_lowercase()
+        } else {
+            trimmed.to_ascii_lowercase()
+        }
+    };
+    norm(a) == norm(b)
+}
+
+pub fn verify_win_canon(stored: &str, canon: &str, is_reparse: bool) -> Result<(), String> {
+    if is_reparse {
+        return Err(format!("refusing reparse point: {stored}"));
+    }
+    if !win_paths_eq(stored, canon) {
+        return Err(format!("refusing path mismatch ({stored} != {canon})"));
+    }
+    Ok(())
+}
+
+pub fn revalidate_win_path(raw: &str) -> Result<PathBuf, String> {
+    precheck_win_raw(raw)?;
+    let meta = fs::symlink_metadata(raw).map_err(|e| format!("cannot stat {raw}: {e}"))?;
+    let is_reparse = is_reparse_or_symlink(&meta);
+    let canon = canon_win(raw).ok_or_else(|| format!("does not exist: {raw}"))?;
+    verify_win_canon(raw, &canon, is_reparse)?;
+    Ok(PathBuf::from(canon))
+}
+
 fn win_components(raw: &str) -> Vec<String> {
     let s = strip_win_verbatim(&raw.replace('/', "\\"));
     let mut parts = Vec::new();
