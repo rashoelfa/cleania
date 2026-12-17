@@ -971,7 +971,9 @@
           kind: "ok",
         };
         renderOptions();
-        syncCheckboxesInPlace();
+        renderSheet(); // group totals drop by what was freed
+        // The meter is the result; bring it into view before it animates.
+        window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
         updateMeter({ animateFreeFrom: prevFree, settle: true });
         renderFooter();
         break;
@@ -1043,7 +1045,9 @@
         }
 
         renderOptions();
-        syncCheckboxesInPlace();
+        renderSheet();
+        // The meter is the result; bring it into view before it animates.
+        window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
         updateMeter({ animateFreeFrom: prevFree, settle: true });
         renderFooter();
         break;
