@@ -36,5 +36,6 @@ Run from an **elevated (Administrator) PowerShell** on Windows (dry-run works wi
 - **Dry-run by default**: nothing is deleted and no side-effecting commands (`wsl --shutdown`, `diskpart`, `Clear-RecycleBin`, `apt-get clean`, etc.) run unless `--apply` is passed.
 - **No symlink/junction traversal**: directory walks use `symlink_metadata` and skip symlinks, junctions, and Windows reparse points; deletions only remove the link itself.
 - **In-use Windows files**: locked files in `%TEMP%` or system folders are counted and skipped safely.
-- **WSL self-kill guard**: running `--apply` from a `\\wsl...` path skips Step 3 compaction because `wsl --shutdown` would terminate the parent WSL terminal. Copy `cleanup.exe` to a Windows drive (e.g. `C:\`) to compact VHDXs.
-- **Other VM disks**: `*.vhdx` and `*.bundle` files outside the WSL registry (e.g. Docker Desktop, Claude VM, Kiri) are reported only and never compacted or deleted.
+- **WSL self-kill guard**: running `--apply` from a `\\wsl...` path or under a `wsl.exe` / `wslhost.exe` parent process skips Step 3 compaction because `wsl --shutdown` would terminate the parent WSL terminal. Copy `cleanup.exe` to a Windows drive (e.g. `C:\`) and run it from a Windows terminal to compact VHDXs.
+- **Diskpart & non-ASCII paths**: `diskpart` scripts are written as plain bytes, so a non-ASCII `ext4.vhdx` path may fail compaction safely (any attached vdisk is detached before continuing).
+- **Other VM disks**: `*.vhdx`, `*.vhd`, and `vm_bundles\*.bundle` entries outside the WSL registry (e.g. Docker Desktop, Claude VM, Kiri) are reported only and never compacted or deleted.

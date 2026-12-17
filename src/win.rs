@@ -1,87 +1,60 @@
-use crate::util::{clean_dir_contents, dir_size, fmt_size, run_cmd};
-use std::env;
-use std::fs;
+use crate::util::{CleanStats, clean_dir_contents, dir_size, fmt_size, run_cmd};
 use std::path::PathBuf;
-use std::thread;
+use std::{env, fs, thread};
 
 pub struct WinReport {
-    pub total_size: u64,
-    pub total_freed: u64,
+    pub total_bytes: u64,
+}
+
+struct TargetResult {
+    path: String,
+    stats: CleanStats,
 }
 
 fn resolve_targets() -> Vec<PathBuf> {
-    let get = |k: &str| -> Option<String> {
+    let env_dir = |k: &str| -> Option<PathBuf> {
         let v = env::var(k).ok()?;
         let t = v.trim();
-        if t.is_empty() {
-            None
-        } else {
-            Some(t.trim_end_matches(['\\', '/']).to_string())
-        }
+        let p = PathBuf::from(t);
+        (!t.is_empty() && p.is_absolute()).then_some(p)
     };
-
     let mut targets = Vec::new();
-    if let Some(temp) = get("TEMP") {
-        targets.push(PathBuf::from(temp));
+    if let Some(temp) = env_dir("TEMP") { targets.push(temp); }
+    if let Some(sr) = env_dir("SystemRoot") {
+        targets.push(sr.join("Temp"));
+        targets.push(sr.join("SoftwareDistribution").join("Download"));
     }
-    if let Some(sr) = get("SystemRoot") {
-        targets.push(PathBuf::from(format!("{sr}\\Temp")));
-        targets.push(PathBuf::from(format!("{sr}\\SoftwareDistribution\\Download")));
+    if let Some(local) = env_dir("LOCALAPPDATA") {
+        targets.push(local.join("CrashDumps"));
+        targets.push(local.join("npm-cache"));
+        targets.push(local.join("pip").join("Cache"));
     }
-    if let Some(local) = get("LOCALAPPDATA") {
-        targets.push(PathBuf::from(format!("{local}\\CrashDumps")));
-        targets.push(PathBuf::from(format!("{local}\\npm-cache")));
-        targets.push(PathBuf::from(format!("{local}\\pip\\Cache")));
-    }
+    targets.retain(|p| p.is_absolute() && p.components().count() > 2);
     targets
 }
 
 pub fn run(apply: bool) -> WinReport {
     println!("== Step 1: Windows junk ==");
     let targets = resolve_targets();
-
-    let results: Vec<(String, u64, u64, u64)> = thread::scope(|s| {
-        let handles: Vec<_> = targets
-            .iter()
-            .map(|path| {
-                s.spawn(move || {
-                    let display = path.to_string_lossy().into_owned();
-                    if apply {
-                        let stats = clean_dir_contents(path);
-                        (display, stats.freed, stats.freed, stats.skipped)
-                    } else {
-                        (display, dir_size(path), 0, 0)
-                    }
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    let results: Vec<TargetResult> = thread::scope(|s| {
+        targets.iter().map(|path| s.spawn(move || TargetResult {
+            path: path.to_string_lossy().into_owned(),
+            stats: if apply { clean_dir_contents(path) } else { CleanStats { freed: dir_size(path), skipped: 0 } },
+        })).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect()
     });
 
-    let mut total_size = 0u64;
-    let mut total_freed = 0u64;
-    for (path, size, freed, skipped) in &results {
-        total_size += size;
-        total_freed += freed;
+    let mut total_bytes = 0u64;
+    for r in &results {
+        total_bytes += r.stats.freed;
         if apply {
-            println!(
-                "  {path}  freed {}, {skipped} items skipped (in use)",
-                fmt_size(*freed)
-            );
+            println!("  {}  freed {}, {} items skipped (in use)", r.path, fmt_size(r.stats.freed), r.stats.skipped);
         } else {
-            println!("  {path}  {}", fmt_size(*size));
+            println!("  {}  {}", r.path, fmt_size(r.stats.freed));
         }
     }
 
     if apply {
-        match run_cmd(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-Command",
-                "Clear-RecycleBin -Force -ErrorAction SilentlyContinue",
-            ],
-        ) {
+        match run_cmd("powershell", &["-NoProfile", "-Command", "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"]) {
             Ok((0, _, _)) => println!("  Recycle Bin: emptied"),
             Ok((code, _, err)) => println!("  Recycle Bin: failed (exit {code}): {}", err.trim()),
             Err(e) => println!("  Recycle Bin: failed: {e}"),
@@ -89,27 +62,14 @@ pub fn run(apply: bool) -> WinReport {
     } else {
         println!("  Recycle Bin: would be emptied");
     }
-
-    WinReport {
-        total_size,
-        total_freed,
-    }
+    WinReport { total_bytes }
 }
 
 pub fn c_drive_free() -> Option<u64> {
-    let (code, out, _) = run_cmd(
-        "powershell",
-        &["-NoProfile", "-Command", "(Get-PSDrive C).Free"],
-    )
-    .ok()?;
-    if code != 0 {
-        return None;
-    }
-    out.trim().parse::<u64>().ok()
+    let (code, out, _) = run_cmd("powershell", &["-NoProfile", "-Command", "(Get-PSDrive C).Free"]).ok()?;
+    (code == 0).then(|| out.trim().parse::<u64>().ok()).flatten()
 }
 
 pub fn hiberfil_size() -> Option<u64> {
-    fs::symlink_metadata(r"C:\hiberfil.sys")
-        .ok()
-        .map(|m| m.len())
+    fs::symlink_metadata(r"C:\hiberfil.sys").ok().map(|m| m.len())
 }
