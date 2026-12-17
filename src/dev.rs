@@ -1,11 +1,13 @@
 use crate::util::{
-    CleanStats, Target, clean_dir_contents, delete_entry, dir_size, fmt_size,
+    CleanStats, CmdResult, Target, clean_dir_contents, delete_entry, dir_size, err_text, fmt_size,
     is_reparse_or_symlink, par_walk, run_cmd, single_thread_dir_size,
 };
 use crate::wsl::Distro;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::{env, fs, thread};
+
+const WSL_RECHECK: &str =
+    "r=$(readlink -f -- \"$1\"); [ \"$r\" = \"$1\" ] || { echo \"path changed\" >&2; exit 3; }";
 
 pub fn run_paths(targets: &[Target], apply: bool) {
     if targets.is_empty() {
@@ -74,28 +76,29 @@ fn run_win_path(path: &Path, apply: bool) {
 
 fn run_wsl_path(distro: &str, path: &str, apply: bool) {
     let script = if apply {
-        "du -sh -- \"$1\" 2>/dev/null; if [ -d \"$1\" ]; then find \"$1\" -mindepth 1 -delete; else rm -f -- \"$1\"; fi"
+        format!(
+            "{WSL_RECHECK}\ndu -sh -- \"$1\" 2>/dev/null; if [ -d \"$1\" ]; then find \"$1\" -mindepth 1 -delete; else rm -f -- \"$1\"; fi"
+        )
     } else {
-        "du -sh -- \"$1\""
+        format!("{WSL_RECHECK}\ndu -sh -- \"$1\"")
     };
     match run_cmd(
         "wsl.exe",
         &[
-            "-d", distro, "-u", "root", "-e", "sh", "-c", script, "sh", path,
+            "-d", distro, "-u", "root", "-e", "sh", "-c", &script, "sh", path,
         ],
     ) {
         Ok((0, out, _)) => {
             let line = out.lines().next().unwrap_or("").trim();
-            let action = if apply { "cleaned" } else { "would clean" };
-            println!("  wsl:{distro}:{path}  {action} ({line})");
-        }
-        Ok((code, out, err)) => {
-            let msg = if err.trim().is_empty() { out } else { err };
             println!(
-                "  wsl:{distro}:{path}  failed (exit {code}): {}",
-                msg.trim()
+                "  wsl:{distro}:{path}  {} ({line})",
+                if apply { "cleaned" } else { "would clean" }
             );
         }
+        Ok((code, out, err)) => println!(
+            "  wsl:{distro}:{path}  failed (exit {code}): {}",
+            err_text(&out, &err)
+        ),
         Err(e) => println!("  wsl:{distro}:{path}  failed: {e}"),
     }
 }
@@ -152,55 +155,35 @@ fn run_dev_win(root: &Path, apply: bool) {
         },
         |a, b| a.extend(b),
     );
-
     if matched.is_empty() {
         println!("  {display}: 0 artifacts, 0 B");
         return;
     }
 
-    let max_t = thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    let n = matched.len().min(max_t).max(1);
-    let queue = Mutex::new(matched);
-    let sized = Mutex::new(Vec::new());
-    let skipped = Mutex::new(0u64);
-
-    thread::scope(|s| {
-        for _ in 0..n {
-            s.spawn(|| {
-                let mut local = Vec::new();
-                let mut local_skip = 0u64;
-                while let Some(p) = queue.lock().unwrap().pop() {
-                    let bytes = if apply {
-                        let mut st = CleanStats::default();
-                        delete_entry(&p, &mut st);
-                        local_skip += st.skipped;
-                        st.freed
-                    } else {
-                        single_thread_dir_size(&p)
-                    };
-                    local.push((bytes, p.to_string_lossy().into_owned()));
-                }
-                sized.lock().unwrap().extend(local);
-                *skipped.lock().unwrap() += local_skip;
-            });
-        }
-    });
-
-    let items = sized.into_inner().unwrap();
-    let skip_cnt = skipped.into_inner().unwrap();
+    let (mut items, mut skip_cnt) = (Vec::with_capacity(matched.len()), 0u64);
+    for p in matched {
+        let bytes = if apply {
+            let mut st = CleanStats::default();
+            delete_entry(&p, &mut st);
+            skip_cnt += st.skipped;
+            st.freed
+        } else {
+            single_thread_dir_size(&p)
+        };
+        items.push((bytes, p.to_string_lossy().into_owned()));
+    }
     print_dev_summary(&display, items, apply, skip_cnt);
 }
 
 fn run_dev_wsl(distro: &str, root: &str, apply: bool) {
     let delete_part = if apply {
-        "xargs -0 -r rm -rf -- < \"$tmp\"\n"
+        "xargs -0 -r rm -rf -- < \"$tmp\" || true\n"
     } else {
         ""
     };
     let script = format!(
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n\
+         {WSL_RECHECK}\n\
          [ -d \"$1\" ] || {{ echo \"not a directory: $1\" >&2; exit 1; }}\n\
          tmp=$(mktemp) || exit 1\n\
          trap 'rm -f \"$tmp\"' EXIT\n\
@@ -213,7 +196,6 @@ fn run_dev_wsl(distro: &str, root: &str, apply: bool) {
          xargs -0 -r du -sb < \"$tmp\"\n\
          {delete_part}"
     );
-
     let label = format!("wsl:{distro}:{root}");
     match run_cmd(
         "wsl.exe",
@@ -221,19 +203,21 @@ fn run_dev_wsl(distro: &str, root: &str, apply: bool) {
             "-d", distro, "-u", "root", "-e", "sh", "-c", &script, "sh", root,
         ],
     ) {
-        Ok((0, out, _)) => {
-            let items: Vec<(u64, String)> = out
+        Ok((0, out, err)) => {
+            if !err.trim().is_empty() {
+                eprintln!("  warning ({label}): {}", err.trim());
+            }
+            let items = out
                 .lines()
-                .filter_map(|line| {
-                    let (sz, path) = line.split_once('\t')?;
+                .filter_map(|l| {
+                    let (sz, path) = l.split_once('\t')?;
                     Some((sz.trim().parse::<u64>().ok()?, path.to_string()))
                 })
                 .collect();
             print_dev_summary(&label, items, apply, 0);
         }
         Ok((code, out, err)) => {
-            let msg = if err.trim().is_empty() { out } else { err };
-            println!("  {label}: failed (exit {code}): {}", msg.trim());
+            println!("  {label}: failed (exit {code}): {}", err_text(&out, &err))
         }
         Err(e) => println!("  {label}: failed: {e}"),
     }
@@ -241,15 +225,19 @@ fn run_dev_wsl(distro: &str, root: &str, apply: bool) {
 
 fn print_dev_summary(label: &str, mut items: Vec<(u64, String)>, apply: bool, skipped: u64) {
     let total: u64 = items.iter().map(|(b, _)| *b).sum();
-    let count = items.len();
     let verb = if apply { "freed" } else { "total" };
     if skipped > 0 {
         println!(
-            "  {label}: {count} artifacts, {verb} {} ({skipped} items skipped)",
+            "  {label}: {} artifacts, {verb} {} ({skipped} items skipped)",
+            items.len(),
             fmt_size(total)
         );
     } else {
-        println!("  {label}: {count} artifacts, {verb} {}", fmt_size(total));
+        println!(
+            "  {label}: {} artifacts, {verb} {}",
+            items.len(),
+            fmt_size(total)
+        );
     }
     items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     for (sz, path) in items.into_iter().take(10) {
@@ -287,7 +275,6 @@ fn run_win_dev_caches(apply: bool) {
     if let Some(l) = &local {
         paths.push((PathBuf::from(l).join("pnpm").join("store"), true));
     }
-
     let present: Vec<(PathBuf, bool)> = paths
         .into_iter()
         .filter(|(p, _)| fs::symlink_metadata(p).is_ok())
@@ -297,48 +284,40 @@ fn run_win_dev_caches(apply: bool) {
         return;
     }
 
-    let results: Vec<(String, u64, u64, Option<String>)> = thread::scope(|s| {
-        present
+    let results: Vec<(String, String)> = thread::scope(|s| {
+        let hs: Vec<_> = present
             .iter()
             .map(|(path, is_pnpm)| {
                 s.spawn(move || {
                     let disp = path.to_string_lossy().into_owned();
-                    if !apply {
-                        return (disp, dir_size(path), 0, None);
-                    }
-                    if *is_pnpm
-                        && run_cmd("cmd", &["/C", "where pnpm >nul 2>nul"])
+                    let msg = if !apply {
+                        fmt_size(dir_size(path))
+                    } else if *is_pnpm {
+                        if run_cmd("cmd", &["/C", "where pnpm >nul 2>nul"])
                             .is_ok_and(|(c, _, _)| c == 0)
-                    {
-                        return match run_cmd("cmd", &["/C", "pnpm store prune"]) {
-                            Ok((0, _, _)) => (disp, 0, 0, Some("pnpm store pruned".into())),
-                            Ok((c, _, e)) => (
-                                disp,
-                                0,
-                                0,
-                                Some(format!("pnpm store prune exit {c}: {}", e.trim())),
-                            ),
-                            Err(e) => (disp, 0, 0, Some(e)),
-                        };
-                    }
-                    let st = clean_dir_contents(path);
-                    (disp, st.freed, st.skipped, None)
+                        {
+                            match run_cmd("cmd", &["/C", "pnpm store prune"]) {
+                                Ok((0, _, _)) => "pnpm store pruned".into(),
+                                Ok((c, o, e)) => {
+                                    format!("pnpm store prune exit {c}: {}", err_text(&o, &e))
+                                }
+                                Err(e) => e,
+                            }
+                        } else {
+                            "pnpm not found, skipped".into()
+                        }
+                    } else {
+                        let st = clean_dir_contents(path);
+                        format!("freed {}, {} skipped", fmt_size(st.freed), st.skipped)
+                    };
+                    (disp, msg)
                 })
             })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|h| h.join().unwrap())
-            .collect()
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
-
-    for (disp, bytes, skip, note) in results {
-        if let Some(msg) = note {
-            println!("  {disp}  {msg}");
-        } else if apply {
-            println!("  {disp}  freed {}, {skip} skipped", fmt_size(bytes));
-        } else {
-            println!("  {disp}  {}", fmt_size(bytes));
-        }
+    for (disp, msg) in results {
+        println!("  {disp}  {msg}");
     }
 }
 
@@ -350,7 +329,6 @@ fn run_wsl_dev_caches(distros: &[Distro], apply: bool) {
     if targets.is_empty() {
         return;
     }
-
     let script = if apply {
         "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/pnpm:$PATH\"\n\
          for d in \"$HOME\"/.cache/* \"$HOME/.npm/_cacache\" \"$HOME/.npm/_npx\" \
@@ -368,17 +346,13 @@ fn run_wsl_dev_caches(distros: &[Distro], apply: bool) {
                   \"$HOME/.cargo/registry/cache\" \"$HOME/.cargo/registry/src\" \"$HOME/.cargo/git/checkouts\"; do\n\
            [ -e \"$d\" ] && du -sh -- \"$d\" 2>/dev/null\n\
          done\n\
-         if command -v uv >/dev/null 2>&1; then\n\
-           uvd=$(uv cache dir 2>/dev/null); [ -d \"$uvd\" ] && echo \"uv cache: $(du -sh \"$uvd\" 2>/dev/null | cut -f1)\"\n\
-         fi\n\
-         if command -v pnpm >/dev/null 2>&1; then\n\
-           ps=$(pnpm store path 2>/dev/null); [ -d \"$ps\" ] && echo \"pnpm store: $(du -sh \"$ps\" 2>/dev/null | cut -f1)\"\n\
-         fi\n\
+         if command -v uv >/dev/null 2>&1; then uvd=$(uv cache dir 2>/dev/null); [ -d \"$uvd\" ] && echo \"uv cache: $(du -sh \"$uvd\" 2>/dev/null | cut -f1)\"; fi\n\
+         if command -v pnpm >/dev/null 2>&1; then ps=$(pnpm store path 2>/dev/null); [ -d \"$ps\" ] && echo \"pnpm store: $(du -sh \"$ps\" 2>/dev/null | cut -f1)\"; fi\n\
          true"
     };
 
-    let results: Vec<(&str, crate::util::CmdResult)> = thread::scope(|s| {
-        targets
+    let results: Vec<(&str, CmdResult)> = thread::scope(|s| {
+        let hs: Vec<_> = targets
             .iter()
             .map(|d| {
                 s.spawn(move || {
@@ -388,12 +362,9 @@ fn run_wsl_dev_caches(distros: &[Distro], apply: bool) {
                     )
                 })
             })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|h| h.join().unwrap())
-            .collect()
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
-
     for (name, res) in results {
         match res {
             Ok((0, out, _)) => {
@@ -412,8 +383,7 @@ fn run_wsl_dev_caches(distros: &[Distro], apply: bool) {
                 }
             }
             Ok((c, out, err)) => {
-                let msg = if err.trim().is_empty() { out } else { err };
-                println!("  WSL {name}: failed (exit {c}): {}", msg.trim());
+                println!("  WSL {name}: failed (exit {c}): {}", err_text(&out, &err))
             }
             Err(e) => println!("  WSL {name}: failed: {e}"),
         }
@@ -422,48 +392,30 @@ fn run_wsl_dev_caches(distros: &[Distro], apply: bool) {
 
 pub fn run_docker(distros: &[Distro], apply: bool) {
     println!("== Docker ==");
-    let targets: Vec<&Distro> = distros
-        .iter()
-        .filter(|d| !d.name.starts_with("docker-desktop"))
-        .collect();
+    let win_args: &[&str] = if apply {
+        &["system", "prune", "-af"]
+    } else {
+        &["system", "df"]
+    };
+    print_docker_res("Windows docker.exe", run_cmd("docker.exe", win_args));
 
     let wsl_cmd = if apply {
         "command -v docker >/dev/null 2>&1 || exit 0; docker system prune -af"
     } else {
         "command -v docker >/dev/null 2>&1 || exit 0; docker system df"
     };
-
-    let (win_res, wsl_res) = thread::scope(|s| {
-        let win_h = s.spawn(|| {
-            let args: &[&str] = if apply {
-                &["system", "prune", "-af"]
-            } else {
-                &["system", "df"]
-            };
-            run_cmd("docker.exe", args)
-        });
-        let wsl_handles: Vec<_> = targets
-            .iter()
-            .map(|d| {
-                s.spawn(move || {
-                    (
-                        d.name.as_str(),
-                        run_cmd("wsl.exe", &["-d", &d.name, "-e", "sh", "-c", wsl_cmd]),
-                    )
-                })
-            })
-            .collect();
-        let wsl_out: Vec<_> = wsl_handles.into_iter().map(|h| h.join().unwrap()).collect();
-        (win_h.join().unwrap(), wsl_out)
-    });
-
-    print_docker_res("Windows docker.exe", win_res, true);
-    for (name, res) in wsl_res {
-        print_docker_res(&format!("WSL {name}"), res, false);
+    for d in distros
+        .iter()
+        .filter(|d| !d.name.starts_with("docker-desktop"))
+    {
+        print_docker_res(
+            &format!("WSL {}", d.name),
+            run_cmd("wsl.exe", &["-d", &d.name, "-e", "sh", "-c", wsl_cmd]),
+        );
     }
 }
 
-fn print_docker_res(label: &str, res: Result<(i32, String, String), String>, is_win: bool) {
+fn print_docker_res(label: &str, res: CmdResult) {
     match res {
         Ok((0, out, _)) => {
             let lines: Vec<&str> = out
@@ -480,18 +432,12 @@ fn print_docker_res(label: &str, res: Result<(i32, String, String), String>, is_
             }
         }
         Ok((_, out, err)) => {
-            let msg = if err.trim().is_empty() { out } else { err };
+            let msg = err_text(&out, &err);
             println!(
                 "  {label}: unavailable ({})",
                 msg.lines().next().unwrap_or("").trim()
             );
         }
-        Err(e) => {
-            if is_win {
-                println!("  {label}: not found ({e})");
-            } else {
-                println!("  {label}: failed ({e})");
-            }
-        }
+        Err(e) => println!("  {label}: unavailable ({e})"),
     }
 }

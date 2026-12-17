@@ -5,6 +5,8 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 
+pub type CmdResult = Result<(i32, String, String), String>;
+
 #[derive(Default)]
 pub struct CleanStats {
     pub freed: u64,
@@ -15,6 +17,17 @@ pub struct CleanStats {
 pub enum Target {
     Win(PathBuf),
     Wsl { distro: String, path: String },
+}
+
+pub struct ProtectedWin {
+    pub ancestors_forbidden: Vec<String>,
+    pub inside_forbidden: Vec<String>,
+    pub reg_vhdxs: Vec<String>,
+}
+
+pub fn err_text(out: &str, err: &str) -> String {
+    let t = err.trim();
+    if t.is_empty() { out.trim() } else { t }.to_string()
 }
 
 pub fn fmt_size(bytes: u64) -> String {
@@ -54,18 +67,17 @@ fn walk_subtree<T>(
     acc: &mut T,
 ) {
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&dir) else {
-            continue;
-        };
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let p = e.path();
             let Ok(m) = fs::symlink_metadata(&p) else {
                 continue;
             };
-            if is_reparse_or_symlink(&m) {
-                continue;
-            }
-            if visit(&p, &m, acc) && m.is_dir() && max_depth.is_none_or(|md| depth + 1 < md) {
+            if !is_reparse_or_symlink(&m)
+                && visit(&p, &m, acc)
+                && m.is_dir()
+                && max_depth.is_none_or(|md| depth + 1 < md)
+            {
                 stack.push((p, depth + 1));
             }
         }
@@ -98,10 +110,11 @@ pub fn par_walk<T: Default + Send>(
         let Ok(m) = fs::symlink_metadata(&p) else {
             continue;
         };
-        if is_reparse_or_symlink(&m) {
-            continue;
-        }
-        if visit(&p, &m, &mut top) && m.is_dir() && max_depth.is_none_or(|md| 1 < md) {
+        if !is_reparse_or_symlink(&m)
+            && visit(&p, &m, &mut top)
+            && m.is_dir()
+            && max_depth.is_none_or(|md| 1 < md)
+        {
             dirs.push((p, 1));
         }
     }
@@ -133,18 +146,15 @@ pub fn par_walk<T: Default + Send>(
     top
 }
 
+fn count_file_bytes(_: &Path, m: &Metadata, acc: &mut u64) -> bool {
+    if !m.is_dir() {
+        *acc += m.len();
+    }
+    true
+}
+
 pub fn dir_size(root: &Path) -> u64 {
-    par_walk(
-        root,
-        None,
-        |_, m, acc: &mut u64| {
-            if !m.is_dir() {
-                *acc += m.len();
-            }
-            true
-        },
-        |a, b| *a += b,
-    )
+    par_walk(root, None, count_file_bytes, |a, b| *a += b)
 }
 
 pub fn single_thread_dir_size(root: &Path) -> u64 {
@@ -158,17 +168,7 @@ pub fn single_thread_dir_size(root: &Path) -> u64 {
         return meta.len();
     }
     let (mut total, mut stack) = (0u64, vec![(root.to_path_buf(), 0usize)]);
-    walk_subtree(
-        &mut stack,
-        None,
-        &|_, m, acc: &mut u64| {
-            if !m.is_dir() {
-                *acc += m.len();
-            }
-            true
-        },
-        &mut total,
-    );
+    walk_subtree(&mut stack, None, &count_file_bytes, &mut total);
     total
 }
 
@@ -187,12 +187,12 @@ pub fn walk_localappdata_disks(
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_default();
             if meta.is_dir() {
-                let in_vm_bundles = path
+                let in_vm = path
                     .parent()
                     .and_then(|p| p.file_name())
                     .and_then(|n| n.to_str())
                     .is_some_and(|s| s.eq_ignore_ascii_case("vm_bundles"));
-                if lower.ends_with(".bundle") && in_vm_bundles {
+                if lower.ends_with(".bundle") && in_vm {
                     acc.push((path.to_path_buf(), single_thread_dir_size(path)));
                     return false;
                 }
@@ -269,8 +269,6 @@ pub fn delete_entry(path: &Path, stats: &mut CleanStats) -> bool {
     }
 }
 
-pub type CmdResult = Result<(i32, String, String), String>;
-
 pub fn run_cmd(program: &str, args: &[&str]) -> CmdResult {
     let out = Command::new(program)
         .args(args)
@@ -284,16 +282,24 @@ pub fn run_cmd(program: &str, args: &[&str]) -> CmdResult {
     ))
 }
 
+pub fn strip_win_verbatim(raw: &str) -> String {
+    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+        format!(r"\\{}", &raw[8..])
+    } else if raw.len() >= 4 && raw[..4].eq_ignore_ascii_case(r"\\?\") {
+        raw[4..].to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
 pub fn classify_target(raw: &str) -> Result<Target, String> {
     if raw.is_empty() {
         return Err("empty path".into());
     }
     if let Some(rest) = raw.strip_prefix("wsl:") {
-        let Some((distro, path)) = rest.split_once(':') else {
-            return Err(format!(
-                "invalid wsl: path (expected wsl:<distro>:/abs/path): {raw}"
-            ));
-        };
+        let (distro, path) = rest
+            .split_once(':')
+            .ok_or_else(|| format!("invalid wsl: path: {raw}"))?;
         if distro.is_empty() || !path.starts_with('/') {
             return Err(format!(
                 "invalid wsl: path (expected wsl:<distro>:/abs/path): {raw}"
@@ -304,13 +310,7 @@ pub fn classify_target(raw: &str) -> Result<Target, String> {
             path: path.to_string(),
         });
     }
-    let normalized_unc = raw.replace('/', "\\");
-    let stripped =
-        if normalized_unc.len() >= 8 && normalized_unc[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
-            format!(r"\\{}", &normalized_unc[8..])
-        } else {
-            normalized_unc
-        };
+    let stripped = strip_win_verbatim(&raw.replace('/', "\\"));
     let lower = stripped.to_ascii_lowercase();
     let rest = if lower.starts_with(r"\\wsl.localhost\") {
         Some(&stripped[r"\\wsl.localhost\".len()..])
@@ -326,7 +326,7 @@ pub fn classify_target(raw: &str) -> Result<Target, String> {
         }
         let sub = sub.trim_start_matches('\\').replace('\\', "/");
         let path = if sub.is_empty() {
-            "/".to_string()
+            "/".into()
         } else {
             format!("/{sub}")
         };
@@ -338,104 +338,126 @@ pub fn classify_target(raw: &str) -> Result<Target, String> {
     Ok(Target::Win(PathBuf::from(raw)))
 }
 
-fn normalize_win_key(raw: &str) -> String {
-    let s = raw.replace('/', "\\");
-    let s = if s.len() >= 4 && s[..4].eq_ignore_ascii_case(r"\\?\") {
-        &s[4..]
+pub fn precheck_win_raw(raw: &str) -> Result<(), String> {
+    let s = strip_win_verbatim(&raw.replace('/', "\\"));
+    if s.is_empty() {
+        return Err("empty Windows path".into());
+    }
+    let rest = if let Some(after) = s.strip_prefix(r"\\") {
+        after
+    } else if s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+        if !s.as_bytes().get(2).is_some_and(|&b| b == b'\\') {
+            return Err(format!("refusing drive-relative Windows path: {raw}"));
+        }
+        &s[3..]
     } else {
-        s.as_str()
+        return Err(format!("refusing non-absolute Windows path: {raw}"));
     };
-    let mut out = String::with_capacity(s.len());
-    let mut prev_slash = false;
-    for (i, ch) in s.chars().enumerate() {
-        if ch == '\\' {
-            if i < 2 || !prev_slash {
-                out.push('\\');
-            }
-            prev_slash = true;
-        } else {
-            out.push(ch.to_ascii_lowercase());
-            prev_slash = false;
+    for seg in rest.split('\\').filter(|seg| !seg.is_empty()) {
+        if seg == ".." || seg.ends_with('.') || seg.ends_with(' ') {
+            return Err(format!("refusing unsafe path segment '{seg}': {raw}"));
         }
     }
-    if out.len() > 3 {
-        out.trim_end_matches('\\').to_string()
-    } else {
-        out
-    }
+    Ok(())
 }
 
-pub fn validate_target(
-    target: &Target,
-    protected_win_dirs: &[String],
-    registered_vhdxs: &[String],
-) -> Result<(), String> {
-    match target {
-        Target::Wsl { path, .. } => {
-            if path.split('/').any(|seg| seg == "..") {
-                return Err(format!("refusing path with '..': {path}"));
-            }
-            let comps: Vec<&str> = path
-                .split('/')
-                .filter(|s| !s.is_empty() && *s != ".")
-                .collect();
-            if comps.len() < 2 {
-                return Err(format!(
-                    "refusing WSL path with fewer than 2 components: {path}"
-                ));
-            }
-            Ok(())
-        }
-        Target::Win(p) => {
-            let raw = p.to_string_lossy();
-            let s = raw.replace('/', "\\");
-            let s = if s.len() >= 4 && s[..4].eq_ignore_ascii_case(r"\\?\") {
-                &s[4..]
-            } else {
-                s.as_str()
-            };
-            if s.split('\\').any(|seg| seg == "..") {
-                return Err(format!("refusing path with '..': {raw}"));
-            }
-            if s.starts_with(r"\\") {
-                let parts: Vec<&str> = s
-                    .trim_start_matches('\\')
-                    .split('\\')
-                    .filter(|x| !x.is_empty() && *x != ".")
-                    .collect();
-                if parts.len() <= 2 {
-                    return Err(format!("refusing UNC share root: {raw}"));
-                }
-            } else if s.len() >= 2
-                && s.as_bytes()[0].is_ascii_alphabetic()
-                && s.as_bytes()[1] == b':'
-            {
-                let rest = &s[2..];
-                let parts: Vec<&str> = rest
-                    .split('\\')
-                    .filter(|x| !x.is_empty() && *x != ".")
-                    .collect();
-                if parts.is_empty() {
-                    return Err(format!("refusing drive root: {raw}"));
-                }
-            } else {
-                return Err(format!("refusing non-absolute or root Windows path: {raw}"));
-            }
+pub fn canon_win(raw: &str) -> Option<String> {
+    fs::canonicalize(raw)
+        .ok()
+        .map(|p| strip_win_verbatim(&p.to_string_lossy()))
+}
 
-            let key = normalize_win_key(s);
-            for prot in protected_win_dirs {
-                if !prot.is_empty() && key == normalize_win_key(prot) {
-                    return Err(format!("refusing protected directory: {raw}"));
-                }
-            }
-            for vhdx in registered_vhdxs {
-                if !vhdx.is_empty() && key == normalize_win_key(vhdx) {
-                    return Err(format!(
-                        "refusing registered distro disk (use --unregister instead): {raw}"
-                    ));
-                }
-            }
-            Ok(())
+fn win_components(raw: &str) -> Vec<String> {
+    let s = strip_win_verbatim(&raw.replace('/', "\\"));
+    let mut parts = Vec::new();
+    let rest = if let Some(after) = s.strip_prefix(r"\\") {
+        let mut iter = after.split('\\').filter(|x| !x.is_empty());
+        if let Some(srv) = iter.next() {
+            parts.push(format!(r"\\{}", srv.to_ascii_lowercase()));
+        }
+        for x in iter {
+            parts.push(x.to_ascii_lowercase());
+        }
+        return parts;
+    } else if s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+        parts.push(s[..2].to_ascii_lowercase());
+        &s[2..]
+    } else {
+        return parts;
+    };
+    for x in rest.split('\\').filter(|x| !x.is_empty()) {
+        parts.push(x.to_ascii_lowercase());
+    }
+    parts
+}
+
+fn posix_comps(p: &str) -> Vec<&str> {
+    p.split('/').filter(|s| !s.is_empty()).collect()
+}
+
+fn is_prefix<T: PartialEq>(prefix: &[T], full: &[T]) -> bool {
+    full.len() >= prefix.len() && full[..prefix.len()] == *prefix
+}
+
+pub fn check_win(canon: &str, prot: &ProtectedWin) -> Result<(), String> {
+    let comps = win_components(canon);
+    if comps.len() < 3 {
+        return Err(format!("refusing drive root or top-level path: {canon}"));
+    }
+    if prot.reg_vhdxs.iter().any(|v| win_components(v) == comps) {
+        return Err(format!(
+            "refusing registered distro disk (use --unregister instead): {canon}"
+        ));
+    }
+    if prot.ancestors_forbidden.iter().any(|p| {
+        let pc = win_components(p);
+        !pc.is_empty() && is_prefix(&comps, &pc)
+    }) {
+        return Err(format!("refusing protected directory or ancestor: {canon}"));
+    }
+    if prot.inside_forbidden.iter().any(|p| {
+        let pc = win_components(p);
+        !pc.is_empty() && is_prefix(&pc, &comps)
+    }) {
+        return Err(format!("refusing system/program directory: {canon}"));
+    }
+    Ok(())
+}
+
+pub fn check_wsl(resolved: &str, homes: &[String], is_dev: bool) -> Result<(), String> {
+    if !resolved.starts_with('/') {
+        return Err(format!("refusing non-absolute WSL path: {resolved}"));
+    }
+    let comps = posix_comps(resolved);
+    if comps.len() < 2 {
+        return Err(format!(
+            "refusing WSL root or top-level path (< 2 components): {resolved}"
+        ));
+    }
+    const FORBIDDEN: &[&str] = &[
+        "/mnt", "/proc", "/sys", "/dev", "/run", "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32",
+        "/lib64", "/boot", "/snap", "/var/lib",
+    ];
+    if FORBIDDEN.iter().any(|f| is_prefix(&posix_comps(f), &comps)) {
+        return Err(format!("refusing system/mount subtree: {resolved}"));
+    }
+    let is_anc = homes
+        .iter()
+        .map(String::as_str)
+        .chain(["/root", "/home"])
+        .any(|h| {
+            let hc = posix_comps(h);
+            !hc.is_empty() && is_prefix(&comps, &hc)
+        });
+    if is_anc {
+        let allowed_dev = is_dev
+            && homes.iter().map(String::as_str).chain(["/root"]).any(|h| {
+                let hc = posix_comps(h);
+                hc.len() >= 2 && is_prefix(&hc, &comps)
+            });
+        if !allowed_dev {
+            return Err(format!("refusing home root or ancestor: {resolved}"));
         }
     }
+    Ok(())
 }

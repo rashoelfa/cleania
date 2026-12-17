@@ -29,14 +29,9 @@ pub fn run() -> Result<(), String> {
     println!("Installed {}", dst.display());
 
     let dir_str = install_dir.to_string_lossy().into_owned();
-    let (code, cur_path, err) = run_cmd(
-        "powershell",
-        &[
-            "-NoProfile",
-            "-Command",
-            "[Environment]::GetEnvironmentVariable('Path', 'User')",
-        ],
-    )?;
+    let read_ps = "$k = Get-Item HKCU:\\Environment -ErrorAction SilentlyContinue; \
+                   if ($k) { $k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }";
+    let (code, cur_path, err) = run_cmd("powershell", &["-NoProfile", "-Command", read_ps])?;
     if code != 0 {
         return Err(format!(
             "reading user PATH failed (exit {code}): {}",
@@ -58,17 +53,20 @@ pub fn run() -> Result<(), String> {
             format!("{trimmed};{dir_str}")
         };
         let escaped = updated.replace('\'', "''");
-        let cmd = format!("[Environment]::SetEnvironmentVariable('Path', '{escaped}', 'User')");
-        let (code, _, err) = run_cmd("powershell", &["-NoProfile", "-Command", &cmd])?;
+        let write_ps = format!(
+            "if (-not (Test-Path HKCU:\\Environment)) {{ New-Item HKCU:\\Environment -Force | Out-Null }}; \
+             Set-ItemProperty -Path HKCU:\\Environment -Name Path -Type ExpandString -Value '{escaped}'"
+        );
+        let (code, _, err) = run_cmd("powershell", &["-NoProfile", "-Command", &write_ps])?;
         if code != 0 {
             return Err(format!(
                 "updating user PATH failed (exit {code}): {}",
                 err.trim()
             ));
         }
-        println!("Added {} to user PATH", dir_str);
+        println!("Added {dir_str} to user PATH");
     } else {
-        println!("{} already in user PATH", dir_str);
+        println!("{dir_str} already in user PATH");
     }
 
     println!("open a new terminal, then run cleanup --help");

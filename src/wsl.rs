@@ -1,4 +1,4 @@
-use crate::util::{Target, classify_target, fmt_size, run_cmd, walk_localappdata_disks};
+use crate::util::{Target, classify_target, err_text, fmt_size, run_cmd, walk_localappdata_disks};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,6 +25,17 @@ pub struct VhdxResult {
     pub before: u64,
     pub after: Option<u64>,
     pub error: Option<String>,
+}
+
+impl VhdxResult {
+    fn err(path: &str, before: u64, msg: String) -> Self {
+        Self {
+            path: path.to_string(),
+            before,
+            after: None,
+            error: Some(msg),
+        }
+    }
 }
 
 pub fn parse_registry_lines(raw: &str) -> Vec<Distro> {
@@ -87,10 +98,10 @@ pub fn unregister_distros(names: &[String], distros: &mut Vec<Distro>, apply: bo
                     freed += sz;
                     distros.retain(|d| d.name != *name);
                 }
-                Ok((code, out, err)) => {
-                    let msg = if err.trim().is_empty() { out } else { err };
-                    println!("  {name}: unregister failed (exit {code}): {}", msg.trim());
-                }
+                Ok((code, out, err)) => println!(
+                    "  {name}: unregister failed (exit {code}): {}",
+                    err_text(&out, &err)
+                ),
                 Err(e) => println!("  {name}: unregister failed: {e}"),
             }
         } else {
@@ -152,7 +163,7 @@ pub fn clean_distros(distros: &[Distro], apply: bool) {
     };
 
     let results: Vec<DistroResult> = thread::scope(|s| {
-        targets
+        let hs: Vec<_> = targets
             .iter()
             .map(|d| {
                 s.spawn(move || {
@@ -170,14 +181,11 @@ pub fn clean_distros(distros: &[Distro], apply: bool) {
                                 ..Default::default()
                             }
                         }
-                        Ok((code, out, err)) => {
-                            let msg = if err.trim().is_empty() { out } else { err };
-                            DistroResult {
-                                name: d.name.clone(),
-                                error: Some(format!("exit {code}: {}", msg.trim())),
-                                ..Default::default()
-                            }
-                        }
+                        Ok((code, out, err)) => DistroResult {
+                            name: d.name.clone(),
+                            error: Some(format!("exit {code}: {}", err_text(&out, &err))),
+                            ..Default::default()
+                        },
                         Err(e) => DistroResult {
                             name: d.name.clone(),
                             error: Some(e),
@@ -186,10 +194,8 @@ pub fn clean_distros(distros: &[Distro], apply: bool) {
                     }
                 })
             })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|h| h.join().unwrap())
-            .collect()
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
 
     for r in &results {
@@ -259,8 +265,10 @@ fn prepare_compaction() -> Option<String> {
             None
         }
         Ok((code, out, err)) => {
-            let msg = if err.trim().is_empty() { out } else { err };
-            eprintln!("  wsl --shutdown failed (exit {code}): {}", msg.trim());
+            eprintln!(
+                "  wsl --shutdown failed (exit {code}): {}",
+                err_text(&out, &err)
+            );
             Some(format!("skipped (wsl --shutdown exit {code})"))
         }
         Err(e) => {
@@ -275,23 +283,26 @@ fn compact_one(path: &str, before: u64, script_path: &Path) -> VhdxResult {
         "select vdisk file=\"{path}\"\nattach vdisk readonly\ncompact vdisk\ndetach vdisk\n"
     );
     let sp = script_path.to_string_lossy().into_owned();
-    let mut after = None;
-    let error = match fs::write(script_path, script.as_bytes()) {
+    let res = match fs::write(script_path, script.as_bytes()) {
         Err(e) => {
             println!("  {path}: failed to write diskpart script: {e}");
-            Some(e.to_string())
+            VhdxResult::err(path, before, e.to_string())
         }
         Ok(()) => match run_cmd("diskpart", &["/s", &sp]) {
             Ok((0, _, _)) => {
-                let a = fs::metadata(path).map(|m| m.len()).unwrap_or(before);
+                let after = fs::metadata(path).map(|m| m.len()).unwrap_or(before);
                 println!(
                     "  {path}: {} -> {} (saved {})",
                     fmt_size(before),
-                    fmt_size(a),
-                    fmt_size(before.saturating_sub(a))
+                    fmt_size(after),
+                    fmt_size(before.saturating_sub(after))
                 );
-                after = Some(a);
-                None
+                VhdxResult {
+                    path: path.to_string(),
+                    before,
+                    after: Some(after),
+                    error: None,
+                }
             }
             Ok((code, out, err)) => {
                 println!(
@@ -303,21 +314,16 @@ fn compact_one(path: &str, before: u64, script_path: &Path) -> VhdxResult {
                 if fs::write(script_path, detach.as_bytes()).is_ok() {
                     let _ = run_cmd("diskpart", &["/s", &sp]);
                 }
-                Some(format!("diskpart exit {code}"))
+                VhdxResult::err(path, before, format!("diskpart exit {code}"))
             }
             Err(e) => {
                 println!("  {path}: diskpart failed: {e}");
-                Some(e)
+                VhdxResult::err(path, before, e)
             }
         },
     };
     let _ = fs::remove_file(script_path);
-    VhdxResult {
-        path: path.to_string(),
-        before,
-        after,
-        error,
-    }
+    res
 }
 
 pub fn compact_and_scan_disks(distros: &[Distro], apply: bool) -> (Vec<VhdxResult>, bool) {
@@ -369,12 +375,7 @@ pub fn compact_and_scan_disks(distros: &[Distro], apply: bool) -> (Vec<VhdxResul
     } else if let Some(reason) = prepare_compaction() {
         vhdx_sizes
             .into_iter()
-            .map(|(p, sz)| VhdxResult {
-                path: p.to_string(),
-                before: sz,
-                after: None,
-                error: Some(reason.clone()),
-            })
+            .map(|(p, sz)| VhdxResult::err(p, sz, reason.clone()))
             .collect()
     } else {
         compacted = true;
@@ -394,6 +395,5 @@ pub fn compact_and_scan_disks(distros: &[Distro], apply: bool) -> (Vec<VhdxResul
             println!("    {} ({})", p.display(), fmt_size(*sz));
         }
     }
-
     (vhdx_results, compacted)
 }

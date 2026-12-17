@@ -1,4 +1,4 @@
-use crate::util::{CleanStats, clean_dir_contents, dir_size, fmt_size, run_cmd};
+use crate::util::{CleanStats, clean_dir_contents, dir_size, err_text, fmt_size, run_cmd};
 use std::path::PathBuf;
 use std::{env, fs, thread};
 
@@ -85,7 +85,10 @@ pub fn run(apply: bool) -> WinReport {
             ],
         ) {
             Ok((0, _, _)) => println!("  Recycle Bin: emptied"),
-            Ok((code, _, err)) => println!("  Recycle Bin: failed (exit {code}): {}", err.trim()),
+            Ok((code, out, err)) => println!(
+                "  Recycle Bin: failed (exit {code}): {}",
+                err_text(&out, &err)
+            ),
             Err(e) => println!("  Recycle Bin: failed: {e}"),
         }
     } else {
