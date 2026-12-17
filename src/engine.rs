@@ -129,8 +129,7 @@ pub fn validate_targets(
         dev_roots: Vec::with_capacity(dev_roots.len()),
     };
     for raw in paths {
-        out.paths
-            .push(validate_one(raw, false, &prot, &mut homes)?);
+        out.paths.push(validate_one(raw, false, &prot, &mut homes)?);
     }
     for raw in dev_roots {
         out.dev_roots

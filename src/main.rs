@@ -205,9 +205,7 @@ fn run() -> Result<(), (u8, String)> {
                 || (g.id == "custom" && !args.paths.is_empty())
                 || (g.id == "dev" && !args.dev_roots.is_empty());
             for item in &g.items {
-                if item.selected
-                    || force_group
-                    || (item.id == "win.recycleBin" && args.recycle_bin)
+                if item.selected || force_group || (item.id == "win.recycleBin" && args.recycle_bin)
                 {
                     ids.push(item.id.clone());
                     item_lookup.insert(item.id.as_str(), (g.id.as_str(), item));

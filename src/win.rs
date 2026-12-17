@@ -118,7 +118,9 @@ pub fn clean_item(item: &Item) -> CleanResult {
                 skipped: 0,
                 error: None,
             },
-            Ok((code, out, err)) => err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err))),
+            Ok((code, out, err)) => {
+                err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err)))
+            }
             Err(e) => err_result(&item.id, e),
         };
     }

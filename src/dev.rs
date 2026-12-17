@@ -1115,11 +1115,7 @@ mod tests {
         assert!(check_wsl_dev_item("/home/u/proj/target", &homes).is_ok());
 
         assert!(check_wsl_cache_parent("/home/u/.cache", "/home/u", &homes).is_err());
-        assert!(
-            check_wsl_cache_parent("/home/u/.cache/foo", "/mnt/c/real", &homes).is_err()
-        );
-        assert!(
-            check_wsl_cache_parent("/home/u/.cache/x.pnpm", "/home/u/.cache", &homes).is_ok()
-        );
+        assert!(check_wsl_cache_parent("/home/u/.cache/foo", "/mnt/c/real", &homes).is_err());
+        assert!(check_wsl_cache_parent("/home/u/.cache/x.pnpm", "/home/u/.cache", &homes).is_ok());
     }
 }
