@@ -43,6 +43,8 @@ body {
   font-size: 14px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  /* The list is replaced wholesale on every scan; anchoring then shifts the page off the meter. */
+  overflow-anchor: none;
 }
 
 [hidden] {
