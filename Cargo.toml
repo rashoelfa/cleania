@@ -3,4 +3,14 @@ name = "cleanup"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "cleanup"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cleanup"
+path = "src/main.rs"
+
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

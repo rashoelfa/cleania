@@ -1,3 +1,4 @@
+use crate::engine::{CleanResult, CompactEvent, CompactResult, Group, Item, WslDisk};
 use crate::util::{Target, classify_target, err_text, fmt_size, run_cmd, walk_localappdata_disks};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -11,31 +12,11 @@ pub struct Distro {
     pub has_vhdx: bool,
 }
 
-#[derive(Default)]
-struct DistroResult {
-    name: String,
-    before: Option<u64>,
-    after: Option<u64>,
-    du_lines: Vec<String>,
-    error: Option<String>,
-}
-
-pub struct VhdxResult {
-    pub path: String,
-    pub before: u64,
-    pub after: Option<u64>,
-    pub error: Option<String>,
-}
-
-impl VhdxResult {
-    fn err(path: &str, before: u64, msg: String) -> Self {
-        Self {
-            path: path.to_string(),
-            before,
-            after: None,
-            error: Some(msg),
-        }
-    }
+pub struct WslScan {
+    pub disks: Vec<WslDisk>,
+    pub groups: Vec<Group>,
+    pub vmdisks: Vec<Item>,
+    pub errors: Vec<String>,
 }
 
 pub fn parse_registry_lines(raw: &str) -> Vec<Distro> {
@@ -112,115 +93,285 @@ pub fn unregister_distros(names: &[String], distros: &mut Vec<Distro>, apply: bo
     freed
 }
 
-fn parse_df_num(section: &str) -> Option<u64> {
-    section
-        .split("__")
-        .next()
-        .and_then(|s| s.lines().find_map(|l| l.trim().parse::<u64>().ok()))
+fn parse_marker_u64(out: &str, marker: &str) -> Option<u64> {
+    let (_, rest) = out.split_once(marker)?;
+    rest.split("__")
+        .next()?
+        .lines()
+        .find_map(|l| l.trim().parse::<u64>().ok())
 }
 
-fn parse_marker_sections(out: &str) -> (Option<u64>, Option<u64>, Vec<String>) {
-    let before = out
-        .split_once("__DF_BEFORE__")
-        .and_then(|(_, r)| parse_df_num(r));
-    let after = out
-        .split_once("__DF_AFTER__")
-        .and_then(|(_, r)| parse_df_num(r));
-    let du = out
-        .split_once("__DU__")
-        .map(|(_, r)| {
-            r.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    (before, after, du)
-}
-
-pub fn clean_distros(distros: &[Distro], apply: bool) {
-    println!("== Step 2: WSL distros ==");
-    let targets: Vec<&Distro> = distros
+pub fn scan_wsl(distros: &[Distro]) -> WslScan {
+    let vhdxs: Vec<&Distro> = distros.iter().filter(|d| d.has_vhdx).collect();
+    let exclude: HashSet<String> = vhdxs
         .iter()
-        .filter(|d| d.has_vhdx && !d.name.starts_with("docker-desktop"))
+        .map(|d| d.vhdx_path.to_ascii_lowercase())
         .collect();
-    if targets.is_empty() {
-        println!("  (no WSL2 distros found)");
-        return;
-    }
+    let local_appdata = env::var("LOCALAPPDATA")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
 
-    let script = if apply {
-        "echo __DF_BEFORE__; df --output=used -B1 / 2>/dev/null; echo __CLEAN__; \
-         command -v apt-get >/dev/null && apt-get clean; \
-         command -v journalctl >/dev/null && journalctl --vacuum-time=7d; \
-         find /tmp /var/tmp -mindepth 1 -atime +7 -delete 2>/dev/null; \
-         command -v fstrim >/dev/null && fstrim -av; \
-         echo __DF_AFTER__; df --output=used -B1 / 2>/dev/null; true"
-    } else {
-        "echo __DF_BEFORE__; df --output=used -B1 / 2>/dev/null; echo __DU__; \
-         du -sh /var/cache/apt/archives /var/log/journal /tmp /var/tmp 2>/dev/null; true"
-    };
+    let scan_script = "\
+        echo __DF__; df --output=used -B1 / 2>/dev/null\n\
+        if command -v apt-get >/dev/null 2>&1 && [ -d /var/cache/apt/archives ]; then\n\
+          echo __APT__; du -sb /var/cache/apt/archives 2>/dev/null | cut -f1\n\
+        fi\n\
+        if [ -d /var/log/journal ]; then\n\
+          echo __JOURNAL__; du -sb /var/log/journal 2>/dev/null | cut -f1\n\
+        fi\n\
+        echo __TMP__\n\
+        find /tmp /var/tmp -mindepth 1 -atime +7 ! -type d -print0 2>/dev/null | xargs -0 -r stat -c '%s' 2>/dev/null | awk '{s+=$1} END {print s+0}'\n\
+        true";
 
-    let results: Vec<DistroResult> = thread::scope(|s| {
-        let hs: Vec<_> = targets
+    let (distro_scans, other_disks) = thread::scope(|s| {
+        let vm_handle = s.spawn(|| {
+            local_appdata
+                .as_deref()
+                .map(|p| walk_localappdata_disks(p, 6, &exclude))
+                .unwrap_or_default()
+        });
+
+        let handles: Vec<_> = vhdxs
             .iter()
             .map(|d| {
                 s.spawn(move || {
+                    let file_bytes = fs::metadata(&d.vhdx_path).map(|m| m.len()).unwrap_or(0);
+                    if d.name.starts_with("docker-desktop") {
+                        return (
+                            WslDisk {
+                                distro: d.name.clone(),
+                                path: d.vhdx_path.clone(),
+                                file_bytes,
+                                used_bytes: 0,
+                            },
+                            None,
+                            None,
+                        );
+                    }
                     match run_cmd(
                         "wsl.exe",
-                        &["-d", &d.name, "-u", "root", "-e", "sh", "-c", script],
+                        &["-d", &d.name, "-u", "root", "-e", "sh", "-c", scan_script],
                     ) {
                         Ok((0, out, _)) => {
-                            let (before, after, du_lines) = parse_marker_sections(&out);
-                            DistroResult {
-                                name: d.name.clone(),
-                                before,
-                                after,
-                                du_lines,
-                                ..Default::default()
+                            let used_bytes = parse_marker_u64(&out, "__DF__").unwrap_or(0);
+                            let mut items = Vec::new();
+                            if let Some(bytes) = parse_marker_u64(&out, "__APT__") {
+                                items.push(Item {
+                                    id: format!("wsl:{}.apt", d.name),
+                                    title: "APT package cache".into(),
+                                    location: format!("wsl:{}:/var/cache/apt/archives", d.name),
+                                    bytes,
+                                    selected: true,
+                                    needs_admin: false,
+                                    note: None,
+                                });
                             }
+                            if let Some(bytes) = parse_marker_u64(&out, "__JOURNAL__") {
+                                items.push(Item {
+                                    id: format!("wsl:{}.journal", d.name),
+                                    title: "Old systemd journal logs".into(),
+                                    location: format!("wsl:{}:/var/log/journal", d.name),
+                                    bytes,
+                                    selected: true,
+                                    needs_admin: false,
+                                    note: Some("Keeps the last 7 days of logs.".into()),
+                                });
+                            }
+                            if let Some(bytes) = parse_marker_u64(&out, "__TMP__") {
+                                items.push(Item {
+                                    id: format!("wsl:{}.tmp", d.name),
+                                    title: "Old /tmp files (>7d)".into(),
+                                    location: format!("wsl:{}:/tmp", d.name),
+                                    bytes,
+                                    selected: true,
+                                    needs_admin: false,
+                                    note: Some(
+                                        "Deletes files in /tmp and /var/tmp not accessed in 7 days."
+                                            .into(),
+                                    ),
+                                });
+                            }
+                            let group = (!items.is_empty()).then(|| Group {
+                                id: format!("wsl:{}", d.name),
+                                title: d.name.clone(),
+                                items,
+                            });
+                            (
+                                WslDisk {
+                                    distro: d.name.clone(),
+                                    path: d.vhdx_path.clone(),
+                                    file_bytes,
+                                    used_bytes,
+                                },
+                                group,
+                                None,
+                            )
                         }
-                        Ok((code, out, err)) => DistroResult {
-                            name: d.name.clone(),
-                            error: Some(format!("exit {code}: {}", err_text(&out, &err))),
-                            ..Default::default()
-                        },
-                        Err(e) => DistroResult {
-                            name: d.name.clone(),
-                            error: Some(e),
-                            ..Default::default()
-                        },
+                        Ok((code, out, err)) => (
+                            WslDisk {
+                                distro: d.name.clone(),
+                                path: d.vhdx_path.clone(),
+                                file_bytes,
+                                used_bytes: 0,
+                            },
+                            None,
+                            Some(format!("{}: exit {code}: {}", d.name, err_text(&out, &err))),
+                        ),
+                        Err(e) => (
+                            WslDisk {
+                                distro: d.name.clone(),
+                                path: d.vhdx_path.clone(),
+                                file_bytes,
+                                used_bytes: 0,
+                            },
+                            None,
+                            Some(format!("{}: {e}", d.name)),
+                        ),
                     }
                 })
             })
             .collect();
-        hs.into_iter().map(|h| h.join().unwrap()).collect()
+
+        let scans: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        (scans, vm_handle.join().unwrap())
     });
 
-    for r in &results {
-        if let Some(err) = &r.error {
-            println!("  {}: failed ({err})", r.name);
-            continue;
+    let mut disks = Vec::with_capacity(distro_scans.len());
+    let mut groups = Vec::new();
+    let mut errors = Vec::new();
+    for (disk, group, err) in distro_scans {
+        disks.push(disk);
+        if let Some(g) = group {
+            groups.push(g);
         }
-        let used_str = r.before.map(fmt_size).unwrap_or_else(|| "N/A".into());
-        if apply {
-            let after_str = r.after.map(fmt_size).unwrap_or_else(|| "N/A".into());
-            let freed_str = match (r.before, r.after) {
-                (Some(b), Some(a)) => fmt_size(b.saturating_sub(a)),
-                _ => "N/A".into(),
-            };
-            println!(
-                "  {}: {used_str} -> {after_str} (freed {freed_str})",
-                r.name
-            );
-        } else {
-            println!("  {}: root used {used_str}", r.name);
-            for line in &r.du_lines {
-                println!("    {line}");
-            }
+        if let Some(e) = err {
+            errors.push(e);
         }
     }
+
+    let vmdisks = other_disks
+        .into_iter()
+        .map(|(path, bytes)| {
+            let loc = path.to_string_lossy().into_owned();
+            let title = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("VM disk")
+                .to_string();
+            Item {
+                id: format!("vmdisk:{loc}"),
+                title,
+                location: loc,
+                bytes,
+                selected: false,
+                needs_admin: false,
+                note: Some("Not registered with WSL. Close any owning app before deleting.".into()),
+            }
+        })
+        .collect();
+
+    WslScan {
+        disks,
+        groups,
+        vmdisks,
+        errors,
+    }
+}
+
+pub fn clean_item(item: &Item) -> CleanResult {
+    let Some(rest) = item.id.strip_prefix("wsl:") else {
+        return CleanResult {
+            id: item.id.clone(),
+            freed_bytes: 0,
+            skipped: 0,
+            error: Some(format!("invalid wsl item id: {}", item.id)),
+        };
+    };
+    let Some((distro, kind)) = rest.rsplit_once('.') else {
+        return CleanResult {
+            id: item.id.clone(),
+            freed_bytes: 0,
+            skipped: 0,
+            error: Some(format!("invalid wsl item id: {}", item.id)),
+        };
+    };
+    let script = match kind {
+        "apt" => {
+            "b=$(du -sb /var/cache/apt/archives 2>/dev/null | cut -f1); \
+             command -v apt-get >/dev/null && apt-get clean >/dev/null 2>&1; \
+             a=$(du -sb /var/cache/apt/archives 2>/dev/null | cut -f1); \
+             b=${b:-0}; a=${a:-0}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0"
+        }
+        "journal" => {
+            "b=$(du -sb /var/log/journal 2>/dev/null | cut -f1); \
+             command -v journalctl >/dev/null && journalctl --vacuum-time=7d >/dev/null 2>&1; \
+             a=$(du -sb /var/log/journal 2>/dev/null | cut -f1); \
+             b=${b:-0}; a=${a:-0}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0"
+        }
+        "tmp" => {
+            "b=$(find /tmp /var/tmp -mindepth 1 -atime +7 ! -type d -print0 2>/dev/null | xargs -0 -r stat -c '%s' 2>/dev/null | awk '{s+=$1} END {print s+0}'); \
+             find /tmp /var/tmp -mindepth 1 -atime +7 -delete 2>/dev/null; \
+             a=$(find /tmp /var/tmp -mindepth 1 -atime +7 ! -type d -print0 2>/dev/null | xargs -0 -r stat -c '%s' 2>/dev/null | awk '{s+=$1} END {print s+0}'); \
+             b=${b:-0}; a=${a:-0}; [ \"$b\" -gt \"$a\" ] && echo $((b - a)) || echo 0"
+        }
+        other => {
+            return CleanResult {
+                id: item.id.clone(),
+                freed_bytes: 0,
+                skipped: 0,
+                error: Some(format!("unknown wsl item kind: {other}")),
+            };
+        }
+    };
+
+    match run_cmd(
+        "wsl.exe",
+        &["-d", distro, "-u", "root", "-e", "sh", "-c", script],
+    ) {
+        Ok((0, out, _)) => {
+            let freed_bytes = out
+                .lines()
+                .rev()
+                .find_map(|l| l.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            CleanResult {
+                id: item.id.clone(),
+                freed_bytes,
+                skipped: 0,
+                error: None,
+            }
+        }
+        Ok((code, out, err)) => CleanResult {
+            id: item.id.clone(),
+            freed_bytes: 0,
+            skipped: 0,
+            error: Some(format!("exit {code}: {}", err_text(&out, &err))),
+        },
+        Err(e) => CleanResult {
+            id: item.id.clone(),
+            freed_bytes: 0,
+            skipped: 0,
+            error: Some(e),
+        },
+    }
+}
+
+pub fn fstrim_distro(distro: &str) {
+    let _ = run_cmd(
+        "wsl.exe",
+        &[
+            "-d",
+            distro,
+            "-u",
+            "root",
+            "-e",
+            "sh",
+            "-c",
+            "command -v fstrim >/dev/null && fstrim -av >/dev/null 2>&1; true",
+        ],
+    );
 }
 
 pub fn is_wsl_path(p: &Path) -> bool {
@@ -251,149 +402,145 @@ pub fn launched_from_wsl() -> bool {
         .is_ok_and(|(c, out, _)| c == 0 && has_wsl_ancestor(&out))
 }
 
-fn prepare_compaction() -> Option<String> {
-    if launched_from_wsl() {
-        eprintln!(
-            "Error: compaction must run from a Windows terminal (running from \\\\wsl would kill our own parent); skipping step 3."
-        );
-        return Some("skipped (launched from WSL)".into());
-    }
-    println!("  Shutting down WSL (all distros and WSL terminals will close)");
+fn shutdown_wsl() -> Option<String> {
     match run_cmd("wsl.exe", &["--shutdown"]) {
         Ok((0, _, _)) => {
             thread::sleep(Duration::from_secs(5));
             None
         }
-        Ok((code, out, err)) => {
-            eprintln!(
-                "  wsl --shutdown failed (exit {code}): {}",
-                err_text(&out, &err)
-            );
-            Some(format!("skipped (wsl --shutdown exit {code})"))
-        }
-        Err(e) => {
-            eprintln!("  wsl --shutdown failed: {e}");
-            Some("skipped (wsl --shutdown failed)".into())
-        }
+        Ok((code, out, err)) => Some(format!(
+            "skipped (wsl --shutdown exit {code}: {})",
+            err_text(&out, &err)
+        )),
+        Err(e) => Some(format!("skipped (wsl --shutdown failed: {e})")),
     }
 }
 
-fn compact_one(path: &str, before: u64, script_path: &Path) -> VhdxResult {
+fn compact_one(distro: &str, path: &str, before: u64, script_path: &Path) -> CompactResult {
     let script = format!(
         "select vdisk file=\"{path}\"\nattach vdisk readonly\ncompact vdisk\ndetach vdisk\n"
     );
     let sp = script_path.to_string_lossy().into_owned();
     let res = match fs::write(script_path, script.as_bytes()) {
-        Err(e) => {
-            println!("  {path}: failed to write diskpart script: {e}");
-            VhdxResult::err(path, before, e.to_string())
-        }
+        Err(e) => CompactResult {
+            distro: distro.to_string(),
+            before_bytes: before,
+            after_bytes: before,
+            error: Some(e.to_string()),
+        },
         Ok(()) => match run_cmd("diskpart", &["/s", &sp]) {
             Ok((0, _, _)) => {
                 let after = fs::metadata(path).map(|m| m.len()).unwrap_or(before);
-                println!(
-                    "  {path}: {} -> {} (saved {})",
-                    fmt_size(before),
-                    fmt_size(after),
-                    fmt_size(before.saturating_sub(after))
-                );
-                VhdxResult {
-                    path: path.to_string(),
-                    before,
-                    after: Some(after),
+                CompactResult {
+                    distro: distro.to_string(),
+                    before_bytes: before,
+                    after_bytes: after,
                     error: None,
                 }
             }
             Ok((code, out, err)) => {
-                println!(
-                    "  {path}: diskpart failed (exit {code}): {}{}",
-                    out.trim(),
-                    err.trim()
-                );
                 let detach = format!("select vdisk file=\"{path}\"\ndetach vdisk\n");
                 if fs::write(script_path, detach.as_bytes()).is_ok() {
                     let _ = run_cmd("diskpart", &["/s", &sp]);
                 }
-                VhdxResult::err(path, before, format!("diskpart exit {code}"))
+                let detail = err_text(&out, &err);
+                let msg = if detail.is_empty() {
+                    format!("diskpart exit {code}")
+                } else {
+                    format!("diskpart exit {code}: {detail}")
+                };
+                CompactResult {
+                    distro: distro.to_string(),
+                    before_bytes: before,
+                    after_bytes: before,
+                    error: Some(msg),
+                }
             }
-            Err(e) => {
-                println!("  {path}: diskpart failed: {e}");
-                VhdxResult::err(path, before, e)
-            }
+            Err(e) => CompactResult {
+                distro: distro.to_string(),
+                before_bytes: before,
+                after_bytes: before,
+                error: Some(e),
+            },
         },
     };
     let _ = fs::remove_file(script_path);
     res
 }
 
-pub fn compact_and_scan_disks(distros: &[Distro], apply: bool) -> (Vec<VhdxResult>, bool) {
-    println!("== Step 3: Compact VHDX ==");
-    let vhdxs: Vec<&Distro> = distros.iter().filter(|d| d.has_vhdx).collect();
-    let exclude: HashSet<String> = vhdxs
+pub fn compact_all(
+    distros: &[Distro],
+    mut on_event: impl FnMut(CompactEvent),
+) -> Vec<CompactResult> {
+    let vhdxs: Vec<(&Distro, u64)> = distros
         .iter()
-        .map(|d| d.vhdx_path.to_ascii_lowercase())
+        .filter(|d| d.has_vhdx)
+        .map(|d| (d, fs::metadata(&d.vhdx_path).map(|m| m.len()).unwrap_or(0)))
         .collect();
-    let local_appdata = env::var("LOCALAPPDATA")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    if vhdxs.is_empty() {
+        return Vec::new();
+    }
 
-    let (vhdx_sizes, other_disks) = thread::scope(|s| {
-        let scan = s.spawn(|| {
-            local_appdata
-                .as_deref()
-                .map(|p| walk_localappdata_disks(p, 6, &exclude))
-                .unwrap_or_default()
-        });
-        let sizes: Vec<(&str, u64)> = vhdxs
-            .iter()
-            .map(|d| {
-                (
-                    d.vhdx_path.as_str(),
-                    fs::metadata(&d.vhdx_path).map(|m| m.len()).unwrap_or(0),
-                )
+    if !crate::win::is_admin() {
+        return vhdxs
+            .into_iter()
+            .map(|(d, before)| {
+                let r = CompactResult {
+                    distro: d.name.clone(),
+                    before_bytes: before,
+                    after_bytes: before,
+                    error: Some("compaction requires administrator privileges".into()),
+                };
+                on_event(CompactEvent::DiskDone { result: r.clone() });
+                r
             })
             .collect();
-        (sizes, scan.join().unwrap())
-    });
-
-    let mut compacted = false;
-    let vhdx_results = if !apply || vhdx_sizes.is_empty() {
-        vhdx_sizes
-            .into_iter()
-            .map(|(p, sz)| {
-                println!("  would compact {p} ({})", fmt_size(sz));
-                VhdxResult {
-                    path: p.to_string(),
-                    before: sz,
-                    after: None,
-                    error: None,
-                }
-            })
-            .collect()
-    } else if let Some(reason) = prepare_compaction() {
-        vhdx_sizes
-            .into_iter()
-            .map(|(p, sz)| VhdxResult::err(p, sz, reason.clone()))
-            .collect()
-    } else {
-        compacted = true;
-        let script_path =
-            env::temp_dir().join(format!("cleanup_diskpart_{}.txt", std::process::id()));
-        vhdx_sizes
-            .into_iter()
-            .map(|(p, before)| compact_one(p, before, &script_path))
-            .collect()
-    };
-
-    println!("  Other VM disks (report only):");
-    if other_disks.is_empty() {
-        println!("    (none)");
-    } else {
-        for (p, sz) in &other_disks {
-            println!("    {} ({})", p.display(), fmt_size(*sz));
-        }
     }
-    (vhdx_results, compacted)
+
+    if launched_from_wsl() {
+        return vhdxs
+            .into_iter()
+            .map(|(d, before)| {
+                let r = CompactResult {
+                    distro: d.name.clone(),
+                    before_bytes: before,
+                    after_bytes: before,
+                    error: Some("skipped (launched from WSL)".into()),
+                };
+                on_event(CompactEvent::DiskDone { result: r.clone() });
+                r
+            })
+            .collect();
+    }
+
+    on_event(CompactEvent::ShuttingDownWsl);
+    if let Some(reason) = shutdown_wsl() {
+        return vhdxs
+            .into_iter()
+            .map(|(d, before)| {
+                let r = CompactResult {
+                    distro: d.name.clone(),
+                    before_bytes: before,
+                    after_bytes: before,
+                    error: Some(reason.clone()),
+                };
+                on_event(CompactEvent::DiskDone { result: r.clone() });
+                r
+            })
+            .collect();
+    }
+
+    let script_path = env::temp_dir().join(format!("cleanup_diskpart_{}.txt", std::process::id()));
+    vhdxs
+        .into_iter()
+        .map(|(d, before)| {
+            on_event(CompactEvent::DiskStarted {
+                distro: d.name.clone(),
+                path: d.vhdx_path.clone(),
+            });
+            let r = compact_one(&d.name, &d.vhdx_path, before, &script_path);
+            on_event(CompactEvent::DiskDone { result: r.clone() });
+            r
+        })
+        .collect()
 }

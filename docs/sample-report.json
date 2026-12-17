@@ -1,0 +1,476 @@
+{
+  "drive": {
+    "letter": "C:",
+    "totalBytes": 510732341248,
+    "freeBytes": 30235570176
+  },
+  "admin": false,
+  "launchedFromWsl": true,
+  "groups": [
+    {
+      "id": "windows",
+      "title": "Windows",
+      "items": [
+        {
+          "id": "win.temp",
+          "title": "Temporary files",
+          "location": "C:\\Users\\RASHOE~1\\AppData\\Local\\Temp",
+          "bytes": 4423398118,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "win.systemTemp",
+          "title": "Windows temporary files",
+          "location": "C:\\WINDOWS\\Temp",
+          "bytes": 0,
+          "selected": true,
+          "needsAdmin": true,
+          "note": null
+        },
+        {
+          "id": "win.updateDownloads",
+          "title": "Windows Update downloads",
+          "location": "C:\\WINDOWS\\SoftwareDistribution\\Download",
+          "bytes": 1339214,
+          "selected": true,
+          "needsAdmin": true,
+          "note": null
+        },
+        {
+          "id": "win.crashDumps",
+          "title": "Crash dumps",
+          "location": "C:\\Users\\rashoelfa\\AppData\\Local\\CrashDumps",
+          "bytes": 1088486043,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "win.recycleBin",
+          "title": "Recycle Bin",
+          "location": "Recycle Bin",
+          "bytes": 118607634,
+          "selected": false,
+          "needsAdmin": false,
+          "note": null
+        }
+      ]
+    },
+    {
+      "id": "wsl:Ubuntu-24.04",
+      "title": "Ubuntu-24.04",
+      "items": [
+        {
+          "id": "wsl:Ubuntu-24.04.apt",
+          "title": "APT package cache",
+          "location": "wsl:Ubuntu-24.04:/var/cache/apt/archives",
+          "bytes": 155946940,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "wsl:Ubuntu-24.04.journal",
+          "title": "Old systemd journal logs",
+          "location": "wsl:Ubuntu-24.04:/var/log/journal",
+          "bytes": 838860800,
+          "selected": true,
+          "needsAdmin": false,
+          "note": "Keeps the last 7 days of logs."
+        },
+        {
+          "id": "wsl:Ubuntu-24.04.tmp",
+          "title": "Old /tmp files (>7d)",
+          "location": "wsl:Ubuntu-24.04:/tmp",
+          "bytes": 0,
+          "selected": true,
+          "needsAdmin": false,
+          "note": "Deletes files in /tmp and /var/tmp not accessed in 7 days."
+        }
+      ]
+    },
+    {
+      "id": "dev",
+      "title": "Project build folders",
+      "items": [
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/cleanup/target",
+          "title": "target",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/cleanup/target",
+          "bytes": 31739463,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/game/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/game/__pycache__",
+          "bytes": 272737,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/ws/handlers/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/ws/handlers/__pycache__",
+          "bytes": 167693,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/db/ctx/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/db/ctx/__pycache__",
+          "bytes": 48314,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/ws/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/ws/__pycache__",
+          "bytes": 43544,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/utils/gamepass/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/utils/gamepass/__pycache__",
+          "bytes": 37001,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/utils/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/utils/__pycache__",
+          "bytes": 28920,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/dto/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/dto/__pycache__",
+          "bytes": 17431,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/editor/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/editor/__pycache__",
+          "bytes": 11903,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/__pycache__",
+          "bytes": 10990,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/db/models/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/db/models/__pycache__",
+          "bytes": 7915,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/db/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/db/__pycache__",
+          "bytes": 5419,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palbot/.pytest_cache",
+          "title": ".pytest_cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palbot/.pytest_cache",
+          "bytes": 4169,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/news-aggregator/worker/.pytest_cache",
+          "title": ".pytest_cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/news-aggregator/worker/.pytest_cache",
+          "bytes": 3246,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/api/__pycache__",
+          "title": "__pycache__",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palworld-save-pal/palworld_save_pal/api/__pycache__",
+          "bytes": 2729,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/useparse/ocr-worker/.ruff_cache",
+          "title": ".ruff_cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/useparse/ocr-worker/.ruff_cache",
+          "bytes": 2062,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/discord-bot/ai-valheim-bot/.pytest_cache",
+          "title": ".pytest_cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/discord-bot/ai-valheim-bot/.pytest_cache",
+          "bytes": 1833,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/useparse/.ruff_cache",
+          "title": ".ruff_cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/useparse/.ruff_cache",
+          "bytes": 1194,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "dev:wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palbot/.ruff_cache",
+          "title": ".ruff_cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/DATA/Projects/palbot/.ruff_cache",
+          "bytes": 1058,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        }
+      ]
+    },
+    {
+      "id": "caches",
+      "title": "Package caches",
+      "items": [
+        {
+          "id": "cache.win.npm",
+          "title": "npm cache",
+          "location": "C:\\Users\\rashoelfa\\AppData\\Local\\npm-cache",
+          "bytes": 272436075,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:cargo-zigbuild",
+          "title": "Ubuntu-24.04: ~/.cache/cargo-zigbuild",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/cargo-zigbuild",
+          "bytes": 1643,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:fontconfig",
+          "title": "Ubuntu-24.04: ~/.cache/fontconfig",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/fontconfig",
+          "bytes": 616640,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:fsh",
+          "title": "Ubuntu-24.04: ~/.cache/fsh",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/fsh",
+          "bytes": 3368,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:gitstatus",
+          "title": "Ubuntu-24.04: ~/.cache/gitstatus",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/gitstatus",
+          "bytes": 2127032,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:motd.legal-displayed",
+          "title": "Ubuntu-24.04: ~/.cache/motd.legal-displayed",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/motd.legal-displayed",
+          "bytes": 0,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:orca",
+          "title": "Ubuntu-24.04: ~/.cache/orca",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/orca",
+          "bytes": 126891984,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:p10k-dump-rashoelfa.zsh",
+          "title": "Ubuntu-24.04: ~/.cache/p10k-dump-rashoelfa.zsh",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-dump-rashoelfa.zsh",
+          "bytes": 133109,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:p10k-dump-rashoelfa.zsh.zwc",
+          "title": "Ubuntu-24.04: ~/.cache/p10k-dump-rashoelfa.zsh.zwc",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-dump-rashoelfa.zsh.zwc",
+          "bytes": 300248,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:p10k-instant-prompt-rashoelfa.zsh",
+          "title": "Ubuntu-24.04: ~/.cache/p10k-instant-prompt-rashoelfa.zsh",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-instant-prompt-rashoelfa.zsh",
+          "bytes": 21224,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:p10k-instant-prompt-rashoelfa.zsh.zwc",
+          "title": "Ubuntu-24.04: ~/.cache/p10k-instant-prompt-rashoelfa.zsh.zwc",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-instant-prompt-rashoelfa.zsh.zwc",
+          "bytes": 55184,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:p10k-rashoelfa",
+          "title": "Ubuntu-24.04: ~/.cache/p10k-rashoelfa",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-rashoelfa",
+          "bytes": 29489,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:zig",
+          "title": "Ubuntu-24.04: ~/.cache/zig",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/zig",
+          "bytes": 59005342,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.dotcache:zsh",
+          "title": "Ubuntu-24.04: ~/.cache/zsh",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/zsh",
+          "bytes": 0,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.npm_cacache",
+          "title": "Ubuntu-24.04: npm cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.npm/_cacache",
+          "bytes": 292018681,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.npm_npx",
+          "title": "Ubuntu-24.04: npm npx cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.npm/_npx",
+          "bytes": 206220156,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.cargo_cache",
+          "title": "Ubuntu-24.04: Cargo registry cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cargo/registry/cache",
+          "bytes": 124766830,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.cargo_src",
+          "title": "Ubuntu-24.04: Cargo registry src",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cargo/registry/src",
+          "bytes": 556529017,
+          "selected": true,
+          "needsAdmin": false,
+          "note": null
+        },
+        {
+          "id": "cache.wsl.Ubuntu-24.04.uv",
+          "title": "Ubuntu-24.04: uv cache",
+          "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/uv",
+          "bytes": 375748612,
+          "selected": true,
+          "needsAdmin": false,
+          "note": "Runs uv cache clean."
+        }
+      ]
+    },
+    {
+      "id": "vmdisks",
+      "title": "Other VM disks",
+      "items": [
+        {
+          "id": "vmdisk:C:\\Users\\rashoelfa\\AppData\\Local\\Temp\\6BCAE108-5B34-4970-8E23-536B66DA0E20\\swap.vhdx",
+          "title": "swap.vhdx",
+          "location": "C:\\Users\\rashoelfa\\AppData\\Local\\Temp\\6BCAE108-5B34-4970-8E23-536B66DA0E20\\swap.vhdx",
+          "bytes": 37748736,
+          "selected": false,
+          "needsAdmin": false,
+          "note": "Not registered with WSL. Close any owning app before deleting."
+        }
+      ]
+    }
+  ],
+  "wslDisks": [
+    {
+      "distro": "Ubuntu-24.04",
+      "path": "C:\\Users\\rashoelfa\\AppData\\Local\\wsl\\{4292bf05-1d6e-4398-93fb-f80b7dac89a3}\\ext4.vhdx",
+      "fileBytes": 111128084480,
+      "usedBytes": 69984002048
+    }
+  ],
+  "errors": [
+    "Windows docker.exe: failed to connect to the docker API at npipe:////./pipe/kiri; check if the path is correct and if the daemon is running: open //./pipe/kiri: The system cannot find the file specified.",
+    "Ubuntu-24.04: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory"
+  ]
+}
