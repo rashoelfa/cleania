@@ -11,11 +11,21 @@ Zero-dependency Windows + WSL2 disk cleanup CLI written in Rust (std-only).
 
 ## Build
 
-Cross-compile from WSL for Windows:
+Cross-compile both `cleanup.exe` and `cleanup-gui.exe` from WSL for Windows:
 
 ```sh
 cargo zigbuild --release --target x86_64-pc-windows-gnu
 ```
+
+Both binaries are written to `target/x86_64-pc-windows-gnu/release/`.
+
+## GUI
+
+Launch `cleanup-gui.exe` from Windows Explorer, PowerShell (`.\cleanup-gui.exe`), or the **Cleanup** Start Menu shortcut created by `--install`.
+
+- **Administrator rights**: if any items require elevation or you want to compact WSL disks, click **Restart as administrator** in the window footer.
+- **WSL compaction**: open `cleanup-gui.exe` from Windows (not from a WSL terminal) so shutting down WSL does not close the launching session.
+- **Settings & WebView2 data**: stored under `%LOCALAPPDATA%\cleanup` (`settings.json` and `webview\`).
 
 ## Usage
 
@@ -28,7 +38,8 @@ Run from an **elevated (Administrator) PowerShell** on Windows (dry-run and `--i
 # Machine-readable JSON scan report
 .\cleanup.exe --json
 
-# Install to %LOCALAPPDATA%\Programs\cleanup and add to user PATH
+# Install cleanup.exe (and cleanup-gui.exe if present) to %LOCALAPPDATA%\Programs\cleanup,
+# add to user PATH, and create a Start Menu shortcut for Cleanup
 .\cleanup.exe --install
 
 # Full syntax

@@ -1,6 +1,55 @@
-use crate::util::run_cmd;
-use std::path::PathBuf;
+use crate::util::{err_text, run_cmd};
+use std::path::{Path, PathBuf};
 use std::{env, fs};
+
+fn copy_if_different(src: &Path, dst: &Path) -> Result<(), String> {
+    let same_file = fs::canonicalize(src)
+        .ok()
+        .zip(fs::canonicalize(dst).ok())
+        .is_some_and(|(a, b)| a == b)
+        || src
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&dst.to_string_lossy());
+    if !same_file {
+        fs::copy(src, dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
+    }
+    Ok(())
+}
+
+fn create_start_menu_shortcut(target: &Path, work_dir: &Path) -> Result<(), String> {
+    let appdata = env::var("APPDATA")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .ok_or("APPDATA is not set")?;
+    let programs_dir = PathBuf::from(appdata)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs");
+    fs::create_dir_all(&programs_dir)
+        .map_err(|e| format!("mkdir {}: {e}", programs_dir.display()))?;
+    let lnk = programs_dir.join("Cleanup.lnk");
+    let lnk_esc = lnk.to_string_lossy().replace('\'', "''");
+    let target_esc = target.to_string_lossy().replace('\'', "''");
+    let work_esc = work_dir.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        "$ws = New-Object -ComObject WScript.Shell; \
+         $s = $ws.CreateShortcut('{lnk_esc}'); \
+         $s.TargetPath = '{target_esc}'; \
+         $s.WorkingDirectory = '{work_esc}'; \
+         $s.Save()"
+    );
+    let (code, out, err) = run_cmd("powershell", &["-NoProfile", "-Command", &ps])?;
+    if code != 0 {
+        return Err(format!(
+            "creating Start Menu shortcut failed (exit {code}): {}",
+            err_text(&out, &err)
+        ));
+    }
+    println!("Created Start Menu shortcut {}", lnk.display());
+    Ok(())
+}
 
 pub fn run() -> Result<(), String> {
     let local = env::var("LOCALAPPDATA")
@@ -15,18 +64,18 @@ pub fn run() -> Result<(), String> {
     let dst = install_dir.join("cleanup.exe");
 
     let src = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let same_file = fs::canonicalize(&src)
-        .ok()
-        .zip(fs::canonicalize(&dst).ok())
-        .is_some_and(|(a, b)| a == b)
-        || src
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&dst.to_string_lossy());
-
-    if !same_file {
-        fs::copy(&src, &dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
-    }
+    copy_if_different(&src, &dst)?;
     println!("Installed {}", dst.display());
+
+    let gui_src = src.with_file_name("cleanup-gui.exe");
+    let gui_dst = install_dir.join("cleanup-gui.exe");
+    if gui_src.is_file() {
+        copy_if_different(&gui_src, &gui_dst)?;
+        println!("Installed {}", gui_dst.display());
+    }
+    if gui_dst.is_file() {
+        create_start_menu_shortcut(&gui_dst, &install_dir)?;
+    }
 
     let dir_str = install_dir.to_string_lossy().into_owned();
     let read_ps = "$k = Get-Item HKCU:\\Environment -ErrorAction SilentlyContinue; \
