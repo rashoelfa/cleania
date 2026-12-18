@@ -19,6 +19,10 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    defaults:
+      run:
+        # bash -e: a failing command in a multi-line step fails the step (pwsh would only check the last one).
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -56,7 +60,10 @@ jobs:
           pnpm --dir ui build
 
       - name: Test Rust workspace
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked
+          # Runners are elevated: compare the NTFS file-table scan against a folder walk.
+          cargo test --locked -p cleania --lib mft_matches_walk -- --ignored
 
       - name: Build and release installers
         uses: tauri-apps/tauri-action@v0

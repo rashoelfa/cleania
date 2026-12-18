@@ -2005,11 +2005,14 @@ mod tests {
         // Volume root is detected, but non-elevated open fails and returns Fallback immediately
         // without walking C:\.
         assert_eq!(volume_root_drive(Path::new(r"C:\")), Some('C'));
-        assert!(open_volume('C').is_err());
-        assert_eq!(
-            scan_volume(Path::new(r"C:\"), 'C', &cancel, &|_| {}).unwrap_err(),
-            MftError::Fallback("open volume failed")
-        );
+        // CI runners are elevated, where opening the volume legitimately succeeds.
+        if !crate::win::is_admin() {
+            assert!(open_volume('C').is_err());
+            assert_eq!(
+                scan_volume(Path::new(r"C:\"), 'C', &cancel, &|_| {}).unwrap_err(),
+                MftError::Fallback("open volume failed")
+            );
+        }
 
         // A temp subfolder is NOT a volume root, so scan() uses the walk (used_mft == false).
         let sub =
