@@ -1,0 +1,18 @@
+#!/bin/sh
+# GNU windres CLI shim over `zig rc`, so embed-resource (tauri-build) works when
+# cross-compiling to x86_64-pc-windows-gnu without MinGW binutils installed.
+set -e
+case " $* " in *" -V "*|*" --version "*) echo "GNU windres (zig rc shim)"; exit 0;; esac
+args=""; in=""; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --input) in="$2"; shift 2;;
+    --output) out="$2"; shift 2;;
+    --include-dir|-I) args="$args /i $2"; shift 2;;
+    -D) args="$args /d $2"; shift 2;;
+    --output-format=coff) shift;;
+    *) echo "windres-zig: unsupported arg $1" >&2; exit 2;;
+  esac
+done
+# shellcheck disable=SC2086
+exec zig rc /:output-format coff /:auto-includes none $args /fo "$out" -- "$in"

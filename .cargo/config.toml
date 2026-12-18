@@ -1,0 +1,5 @@
+# Cross-building the Tauri app from WSL/Linux: tauri-build embeds its Windows
+# resources through embed-resource, which needs a windres; tools/windres-zig
+# forwards to `zig rc` (already required by cargo-zigbuild).
+[env]
+RC_x86_64_pc_windows_gnu = { value = "tools/windres-zig", relative = true }
