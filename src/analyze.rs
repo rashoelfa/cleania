@@ -268,13 +268,17 @@ impl<'a, F: Fn(&DupProgress) + Sync> DupReporter<'a, F> {
         if delta == 0 {
             return;
         }
-        let done = (self.done_bytes.fetch_add(delta, Ordering::Relaxed) + delta).min(self.total_bytes);
+        let done =
+            (self.done_bytes.fetch_add(delta, Ordering::Relaxed) + delta).min(self.total_bytes);
         self.maybe_emit(done, self.groups.load(Ordering::Relaxed));
     }
 
     fn inc_groups(&self) {
         let groups = self.groups.fetch_add(1, Ordering::Relaxed) + 1;
-        let done = self.done_bytes.load(Ordering::Relaxed).min(self.total_bytes);
+        let done = self
+            .done_bytes
+            .load(Ordering::Relaxed)
+            .min(self.total_bytes);
         self.maybe_emit(done, groups);
     }
 
@@ -373,7 +377,11 @@ fn scan_dir(
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        let name = entry.file_name().to_string_lossy().into_owned().into_boxed_str();
+        let name = entry
+            .file_name()
+            .to_string_lossy()
+            .into_owned()
+            .into_boxed_str();
         let modified = meta_mtime_ms(&meta);
 
         if util::is_reparse_or_symlink(&meta) {
@@ -498,8 +506,8 @@ pub(crate) fn build_tree_bfs<K>(
 
         nodes.reserve(child_buf.len());
         for (spec, child_key) in child_buf.drain(..) {
-            let id =
-                u32::try_from(nodes.len()).map_err(|_| "tree exceeds u32 node limit".to_string())?;
+            let id = u32::try_from(nodes.len())
+                .map_err(|_| "tree exceeds u32 node limit".to_string())?;
             let ext = intern_ext(spec.is_dir, &spec.name, &mut exts, &mut ext_map);
             let flags = if spec.is_dir { FLAG_DIR } else { 0 };
             nodes.push(Node {
@@ -621,8 +629,8 @@ pub fn scan(
             Err(crate::mft::MftError::Fallback(_)) => {}
         }
     }
-    let meta = fs::symlink_metadata(root)
-        .map_err(|e| format!("cannot access {}: {e}", root.display()))?;
+    let meta =
+        fs::symlink_metadata(root).map_err(|e| format!("cannot access {}: {e}", root.display()))?;
     let root_name = root.to_string_lossy().into_owned().into_boxed_str();
     let root_mtime = meta_mtime_ms(&meta);
 
@@ -857,7 +865,8 @@ impl Tree {
             None => None,
         };
 
-        let mut heap: BinaryHeap<(Reverse<u64>, NodeId)> = BinaryHeap::with_capacity(limit.min(1024));
+        let mut heap: BinaryHeap<(Reverse<u64>, NodeId)> =
+            BinaryHeap::with_capacity(limit.min(1024));
         let mut stack = vec![under];
 
         while let Some(id) = stack.pop() {
@@ -888,7 +897,12 @@ impl Tree {
             .into_iter()
             .filter_map(|(_, id)| self.file_view(id))
             .collect();
-        out.sort_by(|a, b| b.node.size.cmp(&a.node.size).then_with(|| a.path.cmp(&b.path)));
+        out.sort_by(|a, b| {
+            b.node
+                .size
+                .cmp(&a.node.size)
+                .then_with(|| a.path.cmp(&b.path))
+        });
         out
     }
 
@@ -961,7 +975,8 @@ impl Tree {
             stack.push(under);
         }
 
-        let mut heap: BinaryHeap<(Reverse<u64>, NodeId)> = BinaryHeap::with_capacity(limit.min(1024));
+        let mut heap: BinaryHeap<(Reverse<u64>, NodeId)> =
+            BinaryHeap::with_capacity(limit.min(1024));
 
         while let Some(id) = stack.pop() {
             let node = &self.nodes[id as usize];
@@ -1001,7 +1016,12 @@ impl Tree {
             .into_iter()
             .filter_map(|(_, id)| self.file_view(id))
             .collect();
-        out.sort_by(|a, b| b.node.size.cmp(&a.node.size).then_with(|| a.path.cmp(&b.path)));
+        out.sort_by(|a, b| {
+            b.node
+                .size
+                .cmp(&a.node.size)
+                .then_with(|| a.path.cmp(&b.path))
+        });
         out
     }
 
@@ -1246,7 +1266,10 @@ pub fn duplicates(
         if ids.len() < 2 {
             continue;
         }
-        let mut files: Vec<FileView> = ids.into_iter().filter_map(|id| tree.file_view(id)).collect();
+        let mut files: Vec<FileView> = ids
+            .into_iter()
+            .filter_map(|id| tree.file_view(id))
+            .collect();
         if files.len() < 2 {
             continue;
         }
@@ -1259,8 +1282,12 @@ pub fn duplicates(
     }
 
     out.sort_by(|a, b| {
-        let waste_a = a.size.saturating_mul((a.files.len() as u64).saturating_sub(1));
-        let waste_b = b.size.saturating_mul((b.files.len() as u64).saturating_sub(1));
+        let waste_a = a
+            .size
+            .saturating_mul((a.files.len() as u64).saturating_sub(1));
+        let waste_b = b
+            .size
+            .saturating_mul((b.files.len() as u64).saturating_sub(1));
         waste_b
             .cmp(&waste_a)
             .then_with(|| b.size.cmp(&a.size))
@@ -1326,8 +1353,8 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
 pub fn delete_path(path: &Path, permanent: bool, prot: &util::ProtectedWin) -> Result<u64, String> {
     check_deletable(path, prot)?;
 
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
     let bytes = if util::is_reparse_or_symlink(&meta) {
         0
     } else if meta.is_dir() {
@@ -1370,7 +1397,8 @@ mod tests {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
-            let path = std::env::temp_dir().join(format!("cleanup_analyze_{tag}_{pid}_{seq}_{nanos}"));
+            let path =
+                std::env::temp_dir().join(format!("cleanup_analyze_{tag}_{pid}_{seq}_{nanos}"));
             fs::create_dir_all(&path).expect("create temp fixture dir");
             Self { path }
         }
@@ -1493,7 +1521,10 @@ mod tests {
         }
 
         // Empty dir check.
-        let empty_node = top.iter().find(|n| n.name == "empty_dir").expect("empty_dir");
+        let empty_node = top
+            .iter()
+            .find(|n| n.name == "empty_dir")
+            .expect("empty_dir");
         assert!(empty_node.is_dir);
         assert_eq!(empty_node.size, 0);
         assert_eq!(empty_node.files, 0);
@@ -1539,7 +1570,10 @@ mod tests {
 
         let txts = tree.largest_files(root_id, 10, Some("TXT"));
         assert_eq!(txts.len(), 3);
-        assert!(txts.iter().all(|f| f.node.size == 100 && f.node.ext == "txt"));
+        assert!(
+            txts.iter()
+                .all(|f| f.node.size == 100 && f.node.ext == "txt")
+        );
 
         let no_ext = tree.largest_files(root_id, 10, Some(""));
         let expected_no_ext = if cfg!(unix) { 2 } else { 1 };
@@ -1593,7 +1627,12 @@ mod tests {
         assert_eq!(tm_pruned.children.len(), 1);
         assert_eq!(tm_pruned.children[0].name, "beta");
         assert_eq!(tm_pruned.children[0].children.len(), 3);
-        assert!(tm_pruned.children[0].children.iter().all(|c| c.size == 70_000));
+        assert!(
+            tm_pruned.children[0]
+                .children
+                .iter()
+                .all(|c| c.size == 70_000)
+        );
 
         // duplicates finds both the 70_000-byte pair and the 100-byte pair, excluding same-size different files.
         let dups = duplicates(&tree, root_id, 1, &cancel, |_| {}).expect("duplicates");
@@ -1606,7 +1645,8 @@ mod tests {
 
         assert_eq!(dups[1].size, 100);
         assert_eq!(dups[1].files.len(), 2);
-        let small_dup_names: Vec<&str> = dups[1].files.iter().map(|f| f.node.name.as_str()).collect();
+        let small_dup_names: Vec<&str> =
+            dups[1].files.iter().map(|f| f.node.name.as_str()).collect();
         assert_eq!(small_dup_names, vec!["dup_a.txt", "dup_b.txt"]);
         assert!(dups[1].files[0].path < dups[1].files[1].path);
 
@@ -1691,7 +1731,9 @@ mod tests {
         assert!(util::check_win_depth(r"C:\Users\me", &prot, 2).is_err());
         assert!(util::check_win_depth(r"C:\Windows", &prot, 2).is_err());
         assert!(util::check_win_depth(r"C:\Program Files\App", &prot, 2).is_err());
-        assert!(util::check_win_depth(r"C:\Users\me\AppData\Local\wsl\ext4.vhdx", &prot, 2).is_err());
+        assert!(
+            util::check_win_depth(r"C:\Users\me\AppData\Local\wsl\ext4.vhdx", &prot, 2).is_err()
+        );
         // Original check_win still requires 3 components.
         assert!(util::check_win(r"D:\Games", &prot).is_err());
     }

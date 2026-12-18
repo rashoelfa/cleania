@@ -202,7 +202,10 @@ pub async fn analyze_largest(
     ext: Option<String>,
     state: State<'_, AnalyzerState>,
 ) -> Result<Vec<FileView>, String> {
-    with_tree(&state, move |t| Ok(t.largest_files(id, limit, ext.as_deref()))).await
+    with_tree(&state, move |t| {
+        Ok(t.largest_files(id, limit, ext.as_deref()))
+    })
+    .await
 }
 
 /// Aggregate file counts and byte totals by extension under `id`.
@@ -337,9 +340,13 @@ mod tests {
         let file_id = children[0].id;
         let bogus_id = 9999;
 
-        let report =
-            delete_items_in_tree(&mut tree, &[root_id, bogus_id, file_id], true, &empty_prot())
-                .unwrap();
+        let report = delete_items_in_tree(
+            &mut tree,
+            &[root_id, bogus_id, file_id],
+            true,
+            &empty_prot(),
+        )
+        .unwrap();
 
         assert_eq!(report.results.len(), 3);
         assert_eq!(
@@ -374,8 +381,7 @@ mod tests {
         // Deleting a non-existent path on disk after removing it out-of-band fails delete_path
         // and must leave the node intact in the Tree.
         fs::remove_dir_all(&protected_dir).unwrap();
-        let report =
-            delete_items_in_tree(&mut tree, &[prot_node_id], true, &empty_prot()).unwrap();
+        let report = delete_items_in_tree(&mut tree, &[prot_node_id], true, &empty_prot()).unwrap();
 
         assert_eq!(report.results.len(), 1);
         assert!(report.results[0].error.is_some());

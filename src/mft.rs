@@ -625,8 +625,8 @@ fn merge_extensions(entries: &mut [MftEntry], extensions: Vec<ExtensionRecord>) 
             base.flags |= ENTRY_HAS_DATA;
         }
         if let Some(pname) = ext.name {
-            let take = base.name.is_none()
-                || ((base.flags & ENTRY_NAME_IS_DOS) != 0 && !pname.is_dos);
+            let take =
+                base.name.is_none() || ((base.flags & ENTRY_NAME_IS_DOS) != 0 && !pname.is_dos);
             if take {
                 base.name = Some(pname.name);
                 base.parent_rec = u32::try_from(pname.parent_rec).unwrap_or(NO_REC);
@@ -992,8 +992,7 @@ fn read_mft_from_reader<R: Read + Seek>(
     }
 
     merge_extensions(&mut state.entries, state.extensions);
-    build_tree(root_path, &mut state.entries)
-        .map_err(|_| MftError::Fallback("root record invalid"))
+    build_tree(root_path, &mut state.entries).map_err(|_| MftError::Fallback("root record invalid"))
 }
 
 #[cfg(windows)]
@@ -1050,7 +1049,12 @@ mod tests {
         build_resident_attr(ATTR_STD_INFO, &val)
     }
 
-    fn build_file_name_attr(parent_rec: u64, parent_seq: u16, namespace: u8, name: &str) -> Vec<u8> {
+    fn build_file_name_attr(
+        parent_rec: u64,
+        parent_seq: u16,
+        namespace: u8,
+        name: &str,
+    ) -> Vec<u8> {
         let utf16: Vec<u16> = name.encode_utf16().collect();
         let mut val = vec![0u8; 0x42 + utf16.len() * 2];
         put_u64(&mut val, 0x00, make_ref(parent_rec, parent_seq));
@@ -1094,7 +1098,12 @@ mod tests {
         buf
     }
 
-    fn build_nonresident_attr(attr_type: u32, start_vcn: u64, real_size: u64, runs: &[u8]) -> Vec<u8> {
+    fn build_nonresident_attr(
+        attr_type: u32,
+        start_vcn: u64,
+        real_size: u64,
+        runs: &[u8],
+    ) -> Vec<u8> {
         let runs_off = 0x40usize;
         let total = (runs_off + runs.len()).div_ceil(8) * 8;
         let mut buf = vec![0u8; total];
@@ -1247,20 +1256,28 @@ mod tests {
         // Run 4: len_size=2, off_size=2 => header 0x22, len=300 (0x012C), off=+500 (0x01F4) -> LCN 560, 300 clusters
         // Terminator: 0x00
         let encoded = [
-            0x11, 0x0A, 0x64,
-            0x01, 0x05,
-            0x11, 0x08, 0xD8,
-            0x22, 0x2C, 0x01, 0xF4, 0x01,
-            0x00,
+            0x11, 0x0A, 0x64, 0x01, 0x05, 0x11, 0x08, 0xD8, 0x22, 0x2C, 0x01, 0xF4, 0x01, 0x00,
         ];
         let runs = decode_run_list(&encoded).expect("decode multi-run list");
         assert_eq!(
             runs,
             vec![
-                DataRun { lcn: Some(100), clusters: 10 },
-                DataRun { lcn: None, clusters: 5 },
-                DataRun { lcn: Some(60), clusters: 8 },
-                DataRun { lcn: Some(560), clusters: 300 },
+                DataRun {
+                    lcn: Some(100),
+                    clusters: 10
+                },
+                DataRun {
+                    lcn: None,
+                    clusters: 5
+                },
+                DataRun {
+                    lcn: Some(60),
+                    clusters: 8
+                },
+                DataRun {
+                    lcn: Some(560),
+                    clusters: 300
+                },
             ]
         );
 
@@ -1517,7 +1534,9 @@ mod tests {
             dirs: 0,
             bytes: 0,
         };
-        state.entries.resize_with(raw_records.len(), MftEntry::default);
+        state
+            .entries
+            .resize_with(raw_records.len(), MftEntry::default);
 
         for (idx, maybe_rec) in raw_records.into_iter().enumerate() {
             state.record_idx = idx;
@@ -1598,11 +1617,11 @@ mod tests {
 
         // Corrupt header fields (huge offsets/lengths, zero attr_len) must never panic.
         let corrupt_cases: [fn(&mut [u8]); 6] = [
-            |b| put_u16(b, 0x04, u16::MAX),          // usa_off OOB
-            |b| put_u16(b, 0x06, u16::MAX),          // usa_count huge
-            |b| put_u16(b, 0x14, u16::MAX),          // first_attr OOB
-            |b| put_u32(b, 0x38 + 4, 0),             // zero attr_len (infinite loop guard)
-            |b| put_u32(b, 0x38 + 4, u32::MAX),      // huge attr_len
+            |b| put_u16(b, 0x04, u16::MAX),     // usa_off OOB
+            |b| put_u16(b, 0x06, u16::MAX),     // usa_count huge
+            |b| put_u16(b, 0x14, u16::MAX),     // first_attr OOB
+            |b| put_u32(b, 0x38 + 4, 0),        // zero attr_len (infinite loop guard)
+            |b| put_u32(b, 0x38 + 4, u32::MAX), // huge attr_len
             |b| {
                 // Corrupt $FILE_NAME length to 255 past attr end
                 b.fill(0xFF);
@@ -1993,10 +2012,8 @@ mod tests {
         );
 
         // A temp subfolder is NOT a volume root, so scan() uses the walk (used_mft == false).
-        let sub = std::env::temp_dir().join(format!(
-            "cleanup_mft_walk_check_{}",
-            std::process::id()
-        ));
+        let sub =
+            std::env::temp_dir().join(format!("cleanup_mft_walk_check_{}", std::process::id()));
         std::fs::create_dir_all(&sub).expect("create temp subfolder");
         std::fs::write(sub.join("hello.txt"), b"hello").expect("write temp file");
 
