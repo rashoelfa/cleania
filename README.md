@@ -1,6 +1,6 @@
 # cleanup
 
-Zero-dependency Windows + WSL2 disk cleanup CLI written in Rust (std-only).
+Windows + WSL2 disk space analyzer and cleaner written in Rust: a CLI (`cleanup.exe`) and a Tauri desktop app (`cleanup-gui.exe`).
 
 ## What it does
 
@@ -30,10 +30,11 @@ Both binaries are written to `target/x86_64-pc-windows-gnu/release/` (`.cargo/co
 `cleanup-gui.exe` is a Tauri v2 desktop app (`src-tauri/`) wrapping the `cleanup` engine and serving `ui/`. Launch it from Windows Explorer, PowerShell (`.\cleanup-gui.exe`), or the **Cleanup** Start Menu shortcut created by `--install`.
 
 - **Analyzer**: scans a drive or folder in parallel (skipping symlinks, junctions, and Windows reparse points) and provides a size-sorted tree, treemap, extension summary, largest-files list, and name search.
+- **Fast NTFS scan**: when run as administrator, scanning a whole NTFS drive (`C:\`) reads its Master File Table directly, like WizTree, instead of walking folders. Hard-linked files count once and alternate data streams are not counted. Without admin rights, or on other file systems, the normal folder walk is used.
 - **Duplicates**: finds duplicate files under the active folder using size grouping, a 64 KiB BLAKE3 prefix pass, and full BLAKE3 verification.
 - **Cleaner**: scans and cleans Windows junk, WSL2 distro caches, dev build folders, package caches, Docker, and custom paths, and compacts WSL2 `ext4.vhdx` disks.
 - **Recycle Bin vs permanent delete**: Analyzer and Duplicates deletions move items to the OS Recycle Bin by default; permanent delete removes files and directories directly without following symlinks or junctions.
-- **Paths the Analyzer refuses to delete**: the scanned root folder itself; symlinks, junctions, and Windows reparse points; drive roots (`C:\`) and UNC share roots (`\\server\share`); `%USERPROFILE%`, `%APPDATA%`, `%LOCALAPPDATA%`, `%ProgramData%`, `C:\Users`, and any of their ancestors; anything inside `%SystemRoot%`, `%ProgramFiles%`, or `%ProgramFiles(x86)%`; and registered WSL2 distro `ext4.vhdx` files or their ancestor folders.
+- **Paths the Analyzer refuses to delete** (links and junctions are checked by their target; deleting an allowed link removes only the link): the scanned root folder itself; drive roots (`C:\`) and UNC share roots (`\\server\share`); `%USERPROFILE%`, `%APPDATA%`, `%LOCALAPPDATA%`, `%ProgramData%`, `C:\Users`, and any of their ancestors; anything inside `%SystemRoot%`, `%ProgramFiles%`, or `%ProgramFiles(x86)%`; and registered WSL2 distro `ext4.vhdx` files or their ancestor folders.
 - **Administrator rights**: if any items require elevation or you want to compact WSL disks, click **Restart as administrator** in the window footer.
 - **WSL compaction**: open `cleanup-gui.exe` from Windows (not from a WSL terminal) so shutting down WSL does not close the launching session.
 - **Settings & icon**: cleaner settings are stored under `%LOCALAPPDATA%\cleanup\settings.json`; `src-tauri/icons/` holds the Tauri app icons (`icon.ico`, `icon.png`) copied from `assets/`.

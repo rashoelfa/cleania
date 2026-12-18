@@ -104,7 +104,12 @@ export async function analyzeTreemap(
   if (!isTauriHost()) {
     return (await getMock()).analyze_treemap({ id, depth, minBytes });
   }
-  return invoke<TreemapNode>("analyze_treemap", { id, depth, minBytes });
+  // Rust takes integers (u32/u64): a fractional JSON number fails to deserialize.
+  return invoke<TreemapNode>("analyze_treemap", {
+    id,
+    depth: Math.round(depth),
+    minBytes: Math.ceil(minBytes),
+  });
 }
 
 export async function analyzeLargest(
@@ -146,7 +151,7 @@ export async function analyzeDuplicates(
   channel.onmessage = onProgress;
   return invoke<DupGroup[]>("analyze_duplicates", {
     id,
-    minSize,
+    minSize: Math.round(minSize),
     onProgress: channel,
   });
 }

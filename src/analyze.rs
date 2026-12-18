@@ -613,7 +613,9 @@ pub fn scan(
     }
     #[cfg(windows)]
     if let Some(drive) = crate::mft::volume_root_drive(root) {
-        match crate::mft::scan_volume(root, drive, cancel, &on_progress) {
+        // Store `X:\`, never bare `X:` (drive-relative) or `\\?\X:`, as the tree's root path.
+        let volume_root = PathBuf::from(format!(r"{drive}:\"));
+        match crate::mft::scan_volume(&volume_root, drive, cancel, &on_progress) {
             Ok(tree) => return Ok(tree),
             Err(crate::mft::MftError::Cancelled) => return Err(CANCELLED_ERR.into()),
             Err(crate::mft::MftError::Fallback(_)) => {}
