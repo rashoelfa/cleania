@@ -30,6 +30,8 @@ import {
   CopySelect20Regular,
   HardDrive20Filled,
   HardDrive20Regular,
+  Settings20Filled,
+  Settings20Regular,
   Shield16Regular,
   ShieldCheckmark16Filled,
   Sparkle20Filled,
@@ -42,13 +44,19 @@ import { AnalyzePage } from "./pages/Analyze/AnalyzePage";
 import { CleanerPage } from "./pages/Cleaner/CleanerPage";
 import { DuplicatesPage } from "./pages/Duplicates/DuplicatesPage";
 import {
+  SettingsPage,
+  type ThemePreference,
+} from "./pages/Settings/SettingsPage";
+import {
   AnalyzerProvider,
   useAnalyzer,
   type ToastNotice,
 } from "./state/AnalyzerContext";
 import type { AppInfo } from "./types";
 
-type NavPage = "analyze" | "duplicates" | "cleaner";
+type NavPage = "analyze" | "duplicates" | "cleaner" | "settings";
+
+const THEME_KEY = "cleania.theme";
 
 const WINDOWS_FONT_BASE =
   '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif';
@@ -66,6 +74,7 @@ const cleaniaDarkTheme: Theme = {
 const AnalyzeIcon = bundleIcon(HardDrive20Filled, HardDrive20Regular);
 const DuplicatesIcon = bundleIcon(CopySelect20Filled, CopySelect20Regular);
 const CleanerIcon = bundleIcon(Broom20Filled, Broom20Regular);
+const SettingsIcon = bundleIcon(Settings20Filled, Settings20Regular);
 
 const useStyles = makeStyles({
   provider: {
@@ -191,31 +200,48 @@ const useStyles = makeStyles({
   },
 });
 
-function usePrefersDark(): boolean {
-  const [isDark, setIsDark] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("theme") === "dark") return true;
-    if (params.get("theme") === "light") return false;
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  });
+function readThemePreference(): ThemePreference {
+  // ?theme= overrides the saved choice (used for screenshots).
+  const param = new URLSearchParams(window.location.search).get("theme");
+  if (param === "dark" || param === "light") return param;
+  const saved = window.localStorage.getItem(THEME_KEY);
+  return saved === "dark" || saved === "light" ? saved : "system";
+}
+
+/** Saved theme choice plus whether the UI should render dark right now. */
+function useTheme(): [ThemePreference, (t: ThemePreference) => void, boolean] {
+  const [pref, setPref] = useState<ThemePreference>(readThemePreference);
+  const [systemDark, setSystemDark] = useState(
+    () => window.matchMedia("(prefers-color-scheme: dark)").matches
+  );
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("theme") === "dark" || params.get("theme") === "light") {
-      return;
-    }
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const listener = (e: MediaQueryListEvent) => setIsDark(e.matches);
+    const listener = (e: MediaQueryListEvent) => setSystemDark(e.matches);
     mq.addEventListener("change", listener);
     return () => mq.removeEventListener("change", listener);
   }, []);
 
-  return isDark;
+  // Title bar and Mica follow the native window theme, so keep it in step.
+  useEffect(() => {
+    ipc.setWindowTheme(pref === "system" ? null : pref).catch(() => {
+      // ignore: the page theme still applies
+    });
+  }, [pref]);
+
+  const choose = useCallback((next: ThemePreference) => {
+    setPref(next);
+    if (next === "system") window.localStorage.removeItem(THEME_KEY);
+    else window.localStorage.setItem(THEME_KEY, next);
+  }, []);
+
+  return [pref, choose, pref === "system" ? systemDark : pref === "dark"];
 }
 
 interface ShellInnerProps {
   isDark: boolean;
+  themePref: ThemePreference;
+  onThemeChange: (theme: ThemePreference) => void;
   appInfo: AppInfo;
   onRefreshAppInfo: () => void;
   onToast: (t: ToastNotice) => void;
@@ -223,6 +249,8 @@ interface ShellInnerProps {
 
 function ShellInner({
   isDark,
+  themePref,
+  onThemeChange,
   appInfo,
   onRefreshAppInfo,
   onToast,
@@ -315,6 +343,16 @@ function ShellInner({
         </NavDrawerBody>
 
         <NavDrawerFooter className={styles.navFooter}>
+          <NavItem
+            value="settings"
+            icon={<SettingsIcon />}
+            className={mergeClasses(
+              styles.navItem,
+              page === "settings" && styles.navItemSelected
+            )}
+          >
+            Settings
+          </NavItem>
           {appInfo.admin ? (
             <div className={styles.adminBadgeRow}>
               <ShieldCheckmark16Filled className={styles.adminIcon} />
@@ -374,6 +412,12 @@ function ShellInner({
             <CleanerPage onAdminChanged={onRefreshAppInfo} scanToken={scanCount} />
           </div>
         )}
+
+        {page === "settings" && (
+          <div className={styles.pageSlot}>
+            <SettingsPage theme={themePref} onThemeChange={onThemeChange} />
+          </div>
+        )}
       </main>
 
       <DeleteDialog
@@ -388,7 +432,7 @@ function ShellInner({
 
 export function App() {
   const styles = useStyles();
-  const isDark = usePrefersDark();
+  const [themePref, setThemePref, isDark] = useTheme();
   const toasterId = useId();
   const { dispatchToast } = useToastController(toasterId);
 
@@ -442,6 +486,8 @@ export function App() {
       <AnalyzerProvider onToast={handleToast}>
         <ShellInner
           isDark={isDark}
+          themePref={themePref}
+          onThemeChange={setThemePref}
           appInfo={info}
           onRefreshAppInfo={refreshAppInfo}
           onToast={handleToast}

@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppInfo,
   CleanResponse,
@@ -62,6 +63,12 @@ export async function reveal(path: string): Promise<void> {
 export async function openPath(path: string): Promise<void> {
   if (!isTauriHost()) return (await getMock()).open_path(path);
   return invoke<void>("open_path", { path });
+}
+
+/** Set the native window theme (title bar, Mica); null follows Windows. */
+export async function setWindowTheme(theme: "light" | "dark" | null): Promise<void> {
+  if (!isTauriHost()) return;
+  await getCurrentWindow().setTheme(theme);
 }
 
 export async function relaunchAdmin(): Promise<void> {
