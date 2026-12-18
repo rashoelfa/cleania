@@ -18,7 +18,7 @@ pub type NodeId = u32;
 const NO_PARENT: NodeId = u32::MAX;
 const FLAG_DIR: u8 = 1 << 0;
 const FLAG_REMOVED: u8 = 1 << 1;
-const PROGRESS_INTERVAL_MS: u64 = 100;
+pub(crate) const PROGRESS_INTERVAL_MS: u64 = 100;
 const CANCEL_CHECK_STRIDE: usize = 256;
 const PROGRESS_FLUSH_STRIDE: usize = 4096;
 const PARTIAL_HASH_BYTES: usize = 64 * 1024;
@@ -173,6 +173,14 @@ pub struct Tree {
     root_path: PathBuf,
     nodes: Vec<Node>,
     exts: Vec<Box<str>>,
+    used_mft: bool,
+}
+
+pub(crate) struct NodeSpec {
+    pub(crate) name: Box<str>,
+    pub(crate) size: u64,
+    pub(crate) modified: i64,
+    pub(crate) is_dir: bool,
 }
 
 struct RawNode {
@@ -442,19 +450,27 @@ fn scan_dir(
     Ok(entries.into_boxed_slice())
 }
 
-fn flatten_and_aggregate(root_path: PathBuf, root_raw: RawNode, est_nodes: usize) -> Result<Tree, String> {
+pub(crate) fn build_tree_bfs<K>(
+    root_path: PathBuf,
+    root: NodeSpec,
+    root_key: K,
+    est_nodes: usize,
+    used_mft: bool,
+    mut push_children: impl FnMut(K, &mut Vec<(NodeSpec, K)>),
+) -> Result<Tree, String> {
     let mut nodes = Vec::with_capacity(est_nodes.max(1));
     let mut exts: Vec<Box<str>> = vec![Box::<str>::from("")];
     let mut ext_map: HashMap<Box<str>, u32> = HashMap::new();
-    let mut queue: VecDeque<(NodeId, Box<[RawNode]>)> = VecDeque::new();
+    let mut queue: VecDeque<(NodeId, K)> = VecDeque::new();
+    let mut child_buf: Vec<(NodeSpec, K)> = Vec::new();
 
-    let root_ext = intern_ext(root_raw.is_dir, &root_raw.name, &mut exts, &mut ext_map);
-    let root_flags = if root_raw.is_dir { FLAG_DIR } else { 0 };
+    let root_ext = intern_ext(root.is_dir, &root.name, &mut exts, &mut ext_map);
+    let root_flags = if root.is_dir { FLAG_DIR } else { 0 };
     nodes.push(Node {
-        name: root_raw.name,
-        size: root_raw.size,
-        modified: root_raw.modified,
-        files: u32::from(!root_raw.is_dir),
+        name: root.name,
+        size: root.size,
+        modified: root.modified,
+        files: u32::from(!root.is_dir),
         dirs: 0,
         parent: NO_PARENT,
         first_child: 0,
@@ -462,30 +478,35 @@ fn flatten_and_aggregate(root_path: PathBuf, root_raw: RawNode, est_nodes: usize
         ext: root_ext,
         flags: root_flags,
     });
-    if !root_raw.children.is_empty() {
-        queue.push_back((0, root_raw.children));
+    if root.is_dir {
+        queue.push_back((0, root_key));
     }
 
-    while let Some((parent_id, children)) = queue.pop_front() {
+    while let Some((parent_id, key)) = queue.pop_front() {
+        child_buf.clear();
+        push_children(key, &mut child_buf);
+        if child_buf.is_empty() {
+            continue;
+        }
         let first_child =
             u32::try_from(nodes.len()).map_err(|_| "tree exceeds u32 node limit".to_string())?;
-        let child_len =
-            u32::try_from(children.len()).map_err(|_| "directory exceeds u32 child limit".to_string())?;
+        let child_len = u32::try_from(child_buf.len())
+            .map_err(|_| "directory exceeds u32 child limit".to_string())?;
         let parent_node = &mut nodes[parent_id as usize];
         parent_node.first_child = first_child;
         parent_node.child_len = child_len;
 
-        nodes.reserve(children.len());
-        for raw in children.into_vec() {
+        nodes.reserve(child_buf.len());
+        for (spec, child_key) in child_buf.drain(..) {
             let id =
                 u32::try_from(nodes.len()).map_err(|_| "tree exceeds u32 node limit".to_string())?;
-            let ext = intern_ext(raw.is_dir, &raw.name, &mut exts, &mut ext_map);
-            let flags = if raw.is_dir { FLAG_DIR } else { 0 };
+            let ext = intern_ext(spec.is_dir, &spec.name, &mut exts, &mut ext_map);
+            let flags = if spec.is_dir { FLAG_DIR } else { 0 };
             nodes.push(Node {
-                name: raw.name,
-                size: raw.size,
-                modified: raw.modified,
-                files: u32::from(!raw.is_dir),
+                name: spec.name,
+                size: spec.size,
+                modified: spec.modified,
+                files: u32::from(!spec.is_dir),
                 dirs: 0,
                 parent: parent_id,
                 first_child: 0,
@@ -493,8 +514,8 @@ fn flatten_and_aggregate(root_path: PathBuf, root_raw: RawNode, est_nodes: usize
                 ext,
                 flags,
             });
-            if !raw.children.is_empty() {
-                queue.push_back((id, raw.children));
+            if spec.is_dir {
+                queue.push_back((id, child_key));
             }
         }
     }
@@ -513,7 +534,9 @@ fn flatten_and_aggregate(root_path: PathBuf, root_raw: RawNode, est_nodes: usize
         for child in &nodes[range] {
             size = size.saturating_add(child.size);
             files = files.saturating_add(child.files);
-            dirs = dirs.saturating_add(child.dirs).saturating_add(u32::from(child.is_dir()));
+            dirs = dirs
+                .saturating_add(child.dirs)
+                .saturating_add(u32::from(child.is_dir()));
             if child.modified > newest {
                 newest = child.modified;
             }
@@ -533,7 +556,42 @@ fn flatten_and_aggregate(root_path: PathBuf, root_raw: RawNode, est_nodes: usize
         root_path,
         nodes,
         exts,
+        used_mft,
     })
+}
+
+fn flatten_and_aggregate(
+    root_path: PathBuf,
+    root_raw: RawNode,
+    est_nodes: usize,
+) -> Result<Tree, String> {
+    let root_spec = NodeSpec {
+        name: root_raw.name,
+        size: root_raw.size,
+        modified: root_raw.modified,
+        is_dir: root_raw.is_dir,
+    };
+    build_tree_bfs(
+        root_path,
+        root_spec,
+        root_raw.children,
+        est_nodes,
+        false,
+        |children, out| {
+            out.reserve(children.len());
+            for raw in children.into_vec() {
+                out.push((
+                    NodeSpec {
+                        name: raw.name,
+                        size: raw.size,
+                        modified: raw.modified,
+                        is_dir: raw.is_dir,
+                    },
+                    raw.children,
+                ));
+            }
+        },
+    )
 }
 
 /// Walk `root` in parallel and return an aggregated [`Tree`].
@@ -552,6 +610,14 @@ pub fn scan(
 ) -> Result<Tree, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED_ERR.into());
+    }
+    #[cfg(windows)]
+    if let Some(drive) = crate::mft::volume_root_drive(root) {
+        match crate::mft::scan_volume(root, drive, cancel, &on_progress) {
+            Ok(tree) => return Ok(tree),
+            Err(crate::mft::MftError::Cancelled) => return Err(CANCELLED_ERR.into()),
+            Err(crate::mft::MftError::Fallback) => {}
+        }
     }
     let meta = fs::symlink_metadata(root)
         .map_err(|e| format!("cannot access {}: {e}", root.display()))?;
@@ -625,6 +691,12 @@ impl Tree {
     #[must_use]
     pub fn root_path(&self) -> &Path {
         &self.root_path
+    }
+
+    /// Whether this tree came from reading the NTFS MFT directly.
+    #[must_use]
+    pub fn used_mft(&self) -> bool {
+        self.used_mft
     }
 
     #[inline]
