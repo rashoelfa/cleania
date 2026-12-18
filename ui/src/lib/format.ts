@@ -1,0 +1,93 @@
+const numberFormatter = new Intl.NumberFormat(undefined);
+
+const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"] as const;
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < UNITS.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(1)} ${UNITS[unitIndex]}`;
+}
+
+export function formatCount(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  return numberFormatter.format(Math.round(n));
+}
+
+export function formatPercent(part: number, total: number): string {
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0 || part <= 0) {
+    return "0%";
+  }
+  const pct = (part / total) * 100;
+  if (pct < 0.1) return "<0.1%";
+  if (pct >= 10) return `${Math.round(pct)}%`;
+  return `${pct.toFixed(1)}%`;
+}
+
+export function formatRelativeTime(ms: number, now: number = Date.now()): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "—";
+  const diffSec = Math.max(0, Math.floor((now - ms) / 1000));
+  if (diffSec < 60) return "Just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  const diffMonth = Math.floor(diffDay / 30);
+  if (diffMonth < 12) return `${diffMonth}mo ago`;
+  const diffYear = Math.floor(diffDay / 365);
+  return `${diffYear}y ago`;
+}
+
+const fullDateFormatter = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+export function formatFullDate(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  return fullDateFormatter.format(new Date(ms));
+}
+
+export function truncateMiddle(text: string, maxLen: number): string {
+  if (text.length <= maxLen || maxLen < 5) return text;
+  const keep = maxLen - 1;
+  const front = Math.ceil(keep * 0.45);
+  const back = keep - front;
+  return `${text.slice(0, front)}…${text.slice(text.length - back)}`;
+}
+
+export function shortPathLabel(target: string): string {
+  let clean = String(target || "");
+  const wslMatch = /^wsl:([^:]+):(.*)$/.exec(clean);
+  if (wslMatch) {
+    clean = wslMatch[2];
+  }
+  const sep = clean.includes("\\") ? "\\" : "/";
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return parts.slice(-2).join(sep);
+  }
+  return clean || target;
+}
+
+export function joinWinPath(parent: string, child: string): string {
+  if (!parent) return child;
+  if (parent.endsWith("\\") || parent.endsWith("/")) {
+    return `${parent}${child}`;
+  }
+  return `${parent}\\${child}`;
+}

@@ -1,0 +1,202 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type {
+  AppInfo,
+  CleanResponse,
+  CompactResponse,
+  DeleteReport,
+  DriveView,
+  DupGroup,
+  DupProgress,
+  ExtStat,
+  FileView,
+  ItemEvent,
+  NodeId,
+  NodeView,
+  ScanOptions,
+  ScanProgress,
+  ScanReport,
+  Settings,
+  TreemapNode,
+} from "./types";
+
+type MockModule = typeof import("./mock");
+
+let mockPromise: Promise<MockModule> | null = null;
+
+export function isTauriHost(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+async function getMock(): Promise<MockModule> {
+  if (!mockPromise) {
+    mockPromise = import("./mock");
+  }
+  return mockPromise;
+}
+
+export async function appInfo(): Promise<AppInfo> {
+  if (!isTauriHost()) return (await getMock()).app_info();
+  return invoke<AppInfo>("app_info");
+}
+
+export async function listDrives(): Promise<DriveView[]> {
+  if (!isTauriHost()) return (await getMock()).list_drives();
+  return invoke<DriveView[]>("list_drives");
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauriHost()) return (await getMock()).pick_folder();
+  return invoke<string | null>("pick_folder");
+}
+
+export async function pickFile(): Promise<string | null> {
+  if (!isTauriHost()) return (await getMock()).pick_file();
+  return invoke<string | null>("pick_file");
+}
+
+export async function reveal(path: string): Promise<void> {
+  if (!isTauriHost()) return (await getMock()).reveal(path);
+  return invoke<void>("reveal", { path });
+}
+
+export async function openPath(path: string): Promise<void> {
+  if (!isTauriHost()) return (await getMock()).open_path(path);
+  return invoke<void>("open_path", { path });
+}
+
+export async function relaunchAdmin(): Promise<void> {
+  if (!isTauriHost()) return (await getMock()).relaunch_admin();
+  return invoke<void>("relaunch_admin");
+}
+
+export async function analyzeScan(
+  path: string,
+  onProgress: (p: ScanProgress) => void
+): Promise<NodeView> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_scan({ path, onProgress });
+  }
+  const channel = new Channel<ScanProgress>();
+  channel.onmessage = onProgress;
+  return invoke<NodeView>("analyze_scan", { path, onProgress: channel });
+}
+
+export async function analyzeCancel(): Promise<void> {
+  if (!isTauriHost()) return (await getMock()).analyze_cancel();
+  return invoke<void>("analyze_cancel");
+}
+
+export async function analyzeChildren(id: NodeId): Promise<NodeView[]> {
+  if (!isTauriHost()) return (await getMock()).analyze_children({ id });
+  return invoke<NodeView[]>("analyze_children", { id });
+}
+
+export async function analyzeAncestors(id: NodeId): Promise<NodeView[]> {
+  if (!isTauriHost()) return (await getMock()).analyze_ancestors({ id });
+  return invoke<NodeView[]>("analyze_ancestors", { id });
+}
+
+export async function analyzeTreemap(
+  id: NodeId,
+  depth: number,
+  minBytes: number
+): Promise<TreemapNode> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_treemap({ id, depth, minBytes });
+  }
+  return invoke<TreemapNode>("analyze_treemap", { id, depth, minBytes });
+}
+
+export async function analyzeLargest(
+  id: NodeId,
+  limit: number,
+  ext: string | null
+): Promise<FileView[]> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_largest({ id, limit, ext });
+  }
+  return invoke<FileView[]>("analyze_largest", { id, limit, ext });
+}
+
+export async function analyzeExtensions(id: NodeId): Promise<ExtStat[]> {
+  if (!isTauriHost()) return (await getMock()).analyze_extensions({ id });
+  return invoke<ExtStat[]>("analyze_extensions", { id });
+}
+
+export async function analyzeSearch(
+  id: NodeId,
+  query: string,
+  limit: number
+): Promise<FileView[]> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_search({ id, query, limit });
+  }
+  return invoke<FileView[]>("analyze_search", { id, query, limit });
+}
+
+export async function analyzeDuplicates(
+  id: NodeId,
+  minSize: number,
+  onProgress: (p: DupProgress) => void
+): Promise<DupGroup[]> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_duplicates({ id, minSize, onProgress });
+  }
+  const channel = new Channel<DupProgress>();
+  channel.onmessage = onProgress;
+  return invoke<DupGroup[]>("analyze_duplicates", {
+    id,
+    minSize,
+    onProgress: channel,
+  });
+}
+
+export async function analyzeDelete(
+  ids: NodeId[],
+  permanent: boolean
+): Promise<DeleteReport> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_delete({ ids, permanent });
+  }
+  return invoke<DeleteReport>("analyze_delete", { ids, permanent });
+}
+
+export async function cleanerSettings(): Promise<Settings> {
+  if (!isTauriHost()) return (await getMock()).cleaner_settings();
+  return invoke<Settings>("cleaner_settings");
+}
+
+export async function cleanerSaveSettings(settings: Settings): Promise<void> {
+  if (!isTauriHost()) return (await getMock()).cleaner_save_settings({ settings });
+  return invoke<void>("cleaner_save_settings", { settings });
+}
+
+export async function cleanerScan(options: ScanOptions): Promise<ScanReport> {
+  if (!isTauriHost()) return (await getMock()).cleaner_scan({ options });
+  return invoke<ScanReport>("cleaner_scan", { options });
+}
+
+export async function cleanerClean(
+  ids: string[],
+  onEvent: (event: ItemEvent) => void
+): Promise<CleanResponse> {
+  if (!isTauriHost()) {
+    return (await getMock()).cleaner_clean({ ids, onEvent });
+  }
+  const channel = new Channel<ItemEvent>();
+  channel.onmessage = onEvent;
+  return invoke<CleanResponse>("cleaner_clean", { ids, onEvent: channel });
+}
+
+export async function cleanerCompact(): Promise<CompactResponse> {
+  if (!isTauriHost()) return (await getMock()).cleaner_compact();
+  return invoke<CompactResponse>("cleaner_compact");
+}
+
+export async function validateTarget(
+  raw: string,
+  forDev: boolean
+): Promise<string> {
+  if (!isTauriHost()) return (await getMock()).validate_target({ raw, forDev });
+  return invoke<string>("validate_target", { raw, forDev });
+}
