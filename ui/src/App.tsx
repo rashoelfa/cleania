@@ -24,6 +24,7 @@ import {
   ShieldCheckmark16Filled,
 } from "@fluentui/react-icons";
 import { DeleteDialog } from "./components/DeleteDialog";
+import { UpdateBanner } from "./components/UpdateBanner";
 import * as ipc from "./ipc";
 import { AnalyzePage } from "./pages/Analyze/AnalyzePage";
 import { CleanerPage } from "./pages/Cleaner/CleanerPage";
@@ -237,6 +238,7 @@ function ShellInner({
             (isDark ? styles.contentMicaDark : styles.contentMicaLight)
         )}
       >
+        <UpdateBanner />
         <div
           className={mergeClasses(
             styles.pageSlot,

@@ -148,7 +148,8 @@ fn list_drives_blocking() -> Vec<DriveView> {
 
 /// Return application version, elevation, Mica, and WSL launch status.
 #[tauri::command]
-pub async fn app_info(meta: State<'_, AppMeta>) -> Result<AppInfo, String> {
+pub async fn app_info(app: AppHandle, meta: State<'_, AppMeta>) -> Result<AppInfo, String> {
+    let version = app.package_info().version.to_string();
     let mica = meta.mica;
     tauri::async_runtime::spawn_blocking(move || {
         let (admin, launched_from_wsl) = std::thread::scope(|s| {
@@ -160,7 +161,7 @@ pub async fn app_info(meta: State<'_, AppMeta>) -> Result<AppInfo, String> {
             )
         });
         AppInfo {
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            version,
             admin,
             mica,
             launched_from_wsl,

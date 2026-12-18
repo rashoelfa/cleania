@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: mlugg/setup-zig@v2
+
+      - name: Stamp version
+        id: version
+        shell: pwsh
+        run: |
+          $v = "0.1.${{ github.run_number }}"
+          node -e "const fs=require('fs'),p='src-tauri/tauri.conf.json',c=JSON.parse(fs.readFileSync(p,'utf8'));c.version=process.argv[1];fs.writeFileSync(p,JSON.stringify(c,null,2)+'\n')" $v
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install UI dependencies
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Typecheck and test UI
+        run: |
+          pnpm --dir ui typecheck
+          pnpm --dir ui test
+
+      - name: Test Rust workspace
+        run: cargo test --workspace --locked
+
+      - name: Build and release installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: .
+          tagName: v__VERSION__
+          releaseName: Cleania v__VERSION__
+          releaseBody: |
+            ### Downloads
+            - **Windows Installer (recommended):** `Cleania_${{ steps.version.outputs.version }}_x64-setup.exe` (installs per-user, no administrator rights required)
+            - **MSI Installer:** `Cleania_${{ steps.version.outputs.version }}_x64_en-US.msi`
+            - **CLI:** `cleania.exe`
+
+            Cleania checks for updates automatically and can update itself in-app.
+
+            > **Note:** Builds are unsigned. If Windows SmartScreen warns you, click **More info** -> **Run anyway**.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+      - name: Build CLI
+        run: cargo build --release --locked -p cleania
+
+      - name: Upload CLI binary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "v${{ steps.version.outputs.version }}" target/release/cleania.exe --clobber
