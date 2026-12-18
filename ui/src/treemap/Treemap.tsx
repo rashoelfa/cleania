@@ -9,7 +9,12 @@ import * as ipc from "../ipc";
 import { formatBytes } from "../lib/format";
 import type { NodeId, TreemapNode } from "../types";
 import { layoutTreemap, type TreemapRect } from "./layout";
-import { hitTestTreemap, renderBaseLayer, renderHoverOverlay } from "./render";
+import {
+  buildDeletedRectSet,
+  hitTestTreemap,
+  renderBaseLayer,
+  renderHoverOverlay,
+} from "./render";
 
 const useStyles = makeStyles({
   root: {
@@ -84,6 +89,7 @@ export interface TreemapProps {
   isDark: boolean;
   highlightExt: string | null;
   revision: number;
+  deletedIds: ReadonlySet<NodeId>;
   onSelectNode: (id: NodeId) => void;
   onZoomDir: (id: NodeId) => void;
 }
@@ -95,6 +101,7 @@ export function Treemap({
   isDark,
   highlightExt,
   revision,
+  deletedIds,
   onSelectNode,
   onZoomDir,
 }: TreemapProps) {
@@ -103,8 +110,11 @@ export function Treemap({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rectsRef = useRef<TreemapRect[]>([]);
+  const markedDeletedRef = useRef<Set<NodeId>>(new Set());
   const hoveredRef = useRef<TreemapRect | null>(null);
   const rafRef = useRef<number | null>(null);
+  const rootSizeRef = useRef(rootSize);
+  rootSizeRef.current = rootSize;
 
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [tree, setTree] = useState<TreemapNode | null>(null);
@@ -131,14 +141,16 @@ export function Treemap({
 
   // Fetch treemap data
   useEffect(() => {
-    if (size.w < 10 || size.h < 10 || rootSize <= 0) {
+    // Root size is read through a ref: a delete shrinks it, and must not refetch
+    // (the old tree keeps the deleted boxes on screen to paint them red).
+    if (size.w < 10 || size.h < 10 || rootSizeRef.current <= 0) {
       setTree(null);
       return;
     }
     let cancelled = false;
     const minBytes = Math.max(
       1024,
-      Math.floor((rootSize * 12) / Math.max(1, size.w * size.h))
+      Math.floor((rootSizeRef.current * 12) / Math.max(1, size.w * size.h))
     );
     ipc
       .analyzeTreemap(zoomId, 8, minBytes)
@@ -151,7 +163,7 @@ export function Treemap({
     return () => {
       cancelled = true;
     };
-  }, [zoomId, rootSize, size.w, size.h, revision]);
+  }, [zoomId, size.w, size.h, revision]);
 
   // Compute layout and render base layer into offscreen canvas
   useEffect(() => {
@@ -178,6 +190,7 @@ export function Treemap({
       ? layoutTreemap(tree, { x: 0, y: 0, w: size.w, h: size.h }, { rootPath })
       : [];
     rectsRef.current = rects;
+    markedDeletedRef.current = buildDeletedRectSet(rects, deletedIds);
     hoveredRef.current = null;
     setTooltip(null);
 
@@ -189,6 +202,7 @@ export function Treemap({
       size.w,
       size.h,
       highlightExt,
+      markedDeletedRef.current,
       container
     );
     baseCtx.restore();
@@ -197,7 +211,7 @@ export function Treemap({
     ctx.scale(dpr, dpr);
     renderHoverOverlay(ctx, base, null, size.w, size.h, container);
     ctx.restore();
-  }, [tree, size.w, size.h, isDark, highlightExt, rootPath]);
+  }, [tree, size.w, size.h, isDark, highlightExt, rootPath, deletedIds]);
 
   const scheduleHoverRedraw = () => {
     if (rafRef.current !== null) return;
@@ -261,7 +275,7 @@ export function Treemap({
       e.clientX - rect.left,
       e.clientY - rect.top
     );
-    if (hit) {
+    if (hit && !markedDeletedRef.current.has(hit.node.id)) {
       onSelectNode(hit.node.id);
     }
   };
@@ -273,7 +287,7 @@ export function Treemap({
       e.clientX - rect.left,
       e.clientY - rect.top
     );
-    if (!hit) return;
+    if (!hit || markedDeletedRef.current.has(hit.node.id)) return;
     if (hit.node.isDir) {
       onZoomDir(hit.node.id);
     } else if (hit.parentId !== null && hit.parentId !== zoomId) {
@@ -309,7 +323,12 @@ export function Treemap({
           style={{ left: `${tipLeft}px`, top: `${tipTop}px` }}
         >
           <div className={styles.tooltipHeader}>
-            <span>{tooltip.rect.node.name}</span>
+            <span>
+              {tooltip.rect.node.name}
+              {markedDeletedRef.current.has(tooltip.rect.node.id)
+                ? " (deleted)"
+                : ""}
+            </span>
             <span className={styles.tooltipSize}>
               {formatBytes(tooltip.rect.node.size)}
             </span>

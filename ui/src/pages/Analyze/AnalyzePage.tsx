@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -322,6 +323,8 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
     scanning,
     scanProgress,
     revision,
+    scanRevision,
+    deletedNodes,
     selectionSummary,
     startScan,
     cancelScan,
@@ -340,6 +343,11 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
+
+  const deletedIds = useMemo(
+    () => new Set(deletedNodes.keys()),
+    [deletedNodes]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -709,7 +717,8 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
                 rootPath={zoomPath || zoomNode.name}
                 isDark={isDark}
                 highlightExt={highlightExt}
-                revision={revision}
+                revision={scanRevision}
+                deletedIds={deletedIds}
                 onSelectNode={(id) => setRevealNodeId(id)}
                 onZoomDir={(id) => void zoomTo(id)}
               />

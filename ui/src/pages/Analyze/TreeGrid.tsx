@@ -48,6 +48,7 @@ interface FlatRow {
   parentSize: number;
   path: string;
   expanded: boolean;
+  deleted: boolean;
 }
 
 const ROW_HEIGHT = 32;
@@ -141,6 +142,13 @@ const useStyles = makeStyles({
       color: "HighlightText",
     },
   },
+  rowDeleted: {
+    backgroundColor: tokens.colorPaletteRedBackground1,
+    color: tokens.colorPaletteRedForeground1,
+    ":hover": {
+      backgroundColor: tokens.colorPaletteRedBackground1,
+    },
+  },
   nameCell: {
     display: "flex",
     alignItems: "center",
@@ -195,6 +203,12 @@ const useStyles = makeStyles({
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
+  },
+  nameDeleted: {
+    textDecorationLine: "line-through",
+  },
+  textDeleted: {
+    color: tokens.colorPaletteRedForeground1,
   },
   pctCell: {
     display: "flex",
@@ -298,6 +312,7 @@ export function TreeGrid({
     zoomNode,
     zoomPath,
     childrenCache,
+    deletedNodes,
     loadChildren,
     isNodeChecked,
     toggleSelect,
@@ -353,12 +368,24 @@ export function TreeGrid({
       parentPath: string,
       depth: number
     ) => {
-      const rawChildren = childrenCache.get(parentId);
-      if (!rawChildren || rawChildren.length === 0) return;
-      const sorted = sortSiblings(rawChildren, sortKey, sortDir);
+      const rawChildren = childrenCache.get(parentId) ?? [];
+      const liveIds = new Set(rawChildren.map((c) => c.id));
+      const ghosts: NodeView[] = [];
+      for (const [id, entry] of deletedNodes) {
+        if (entry.parentId === parentId && !liveIds.has(id)) {
+          ghosts.push(entry.node);
+        }
+      }
+      if (rawChildren.length === 0 && ghosts.length === 0) return;
+
+      const ghostIds = new Set(ghosts.map((g) => g.id));
+      const combined =
+        ghosts.length > 0 ? [...rawChildren, ...ghosts] : rawChildren;
+      const sorted = sortSiblings(combined, sortKey, sortDir);
       for (const child of sorted) {
+        const deleted = ghostIds.has(child.id);
         const path = joinWinPath(parentPath, child.name);
-        const expanded = child.isDir && expandedIds.has(child.id);
+        const expanded = !deleted && child.isDir && expandedIds.has(child.id);
         out.push({
           node: child,
           depth,
@@ -366,6 +393,7 @@ export function TreeGrid({
           parentSize,
           path,
           expanded,
+          deleted,
         });
         if (expanded) {
           visit(child.id, child.size, path, depth + 1);
@@ -375,7 +403,16 @@ export function TreeGrid({
 
     visit(zoomId, zoomNode.size, zoomPath || zoomNode.name, 0);
     return out;
-  }, [zoomId, zoomNode, zoomPath, childrenCache, expandedIds, sortKey, sortDir]);
+  }, [
+    zoomId,
+    zoomNode,
+    zoomPath,
+    childrenCache,
+    deletedNodes,
+    expandedIds,
+    sortKey,
+    sortDir,
+  ]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -449,7 +486,7 @@ export function TreeGrid({
       virtualizer.scrollToIndex(nextIdx, { align: "auto" });
     } else if (e.key === "ArrowRight" && current) {
       e.preventDefault();
-      if (current.node.isDir && current.node.hasChildren) {
+      if (!current.deleted && current.node.isDir && current.node.hasChildren) {
         if (!current.expanded) {
           await toggleExpand(current.node);
         } else if (
@@ -461,19 +498,21 @@ export function TreeGrid({
       }
     } else if (e.key === "ArrowLeft" && current) {
       e.preventDefault();
-      if (current.expanded) {
+      if (!current.deleted && current.expanded) {
         await toggleExpand(current.node);
       } else if (current.depth > 0) {
         setFocusedId(current.parentId);
       }
     } else if (e.key === " " && current) {
       e.preventDefault();
+      if (current.deleted) return;
       const { inherited } = isNodeChecked(current.node.id);
       if (!inherited) {
         toggleSelect(current.node, current.path);
       }
     } else if (e.key === "Enter" && current) {
       e.preventDefault();
+      if (current.deleted) return;
       if (current.node.isDir) {
         void zoomTo(current.node.id);
       } else {
@@ -481,6 +520,7 @@ export function TreeGrid({
       }
     } else if (e.key === "Delete" && current) {
       e.preventDefault();
+      if (current.deleted) return;
       void requestDelete([current.node.id], e.shiftKey);
     } else if (
       (e.ctrlKey || e.metaKey) &&
@@ -499,6 +539,7 @@ export function TreeGrid({
 
   const handleRowContextMenu = (e: MouseEvent, row: FlatRow) => {
     e.preventDefault();
+    if (row.deleted) return;
     setFocusedId(row.node.id);
     onContextMenu(row.node, row.path, e.clientX, e.clientY);
   };
@@ -589,10 +630,13 @@ export function TreeGrid({
                   key={node.id}
                   role="row"
                   aria-level={row.depth + 1}
-                  aria-expanded={node.isDir ? row.expanded : undefined}
+                  aria-expanded={
+                    !row.deleted && node.isDir ? row.expanded : undefined
+                  }
                   aria-selected={isFocused}
                   className={mergeClasses(
                     styles.row,
+                    row.deleted && styles.rowDeleted,
                     isFocused && styles.rowFocused
                   )}
                   style={{
@@ -600,6 +644,7 @@ export function TreeGrid({
                   }}
                   onClick={() => setFocusedId(node.id)}
                   onDoubleClick={() => {
+                    if (row.deleted) return;
                     if (node.isDir) {
                       void zoomTo(node.id);
                     } else {
@@ -616,13 +661,15 @@ export function TreeGrid({
                     <Checkbox
                       size="medium"
                       className={styles.checkbox}
-                      checked={checked}
-                      disabled={inherited}
+                      checked={row.deleted ? false : checked}
+                      disabled={row.deleted || inherited}
                       aria-label={`Select ${node.name}`}
                       onClick={(e) => e.stopPropagation()}
-                      onChange={() => toggleSelect(node, row.path)}
+                      onChange={() => {
+                        if (!row.deleted) toggleSelect(node, row.path);
+                      }}
                     />
-                    {node.isDir && node.hasChildren ? (
+                    {!row.deleted && node.isDir && node.hasChildren ? (
                       <button
                         type="button"
                         className={mergeClasses(
@@ -649,7 +696,13 @@ export function TreeGrid({
                         />
                       )}
                     </span>
-                    <span className={styles.nameText} title={row.path}>
+                    <span
+                      className={mergeClasses(
+                        styles.nameText,
+                        row.deleted && styles.nameDeleted
+                      )}
+                      title={row.path}
+                    >
                       {node.name}
                     </span>
                   </div>
@@ -658,30 +711,57 @@ export function TreeGrid({
                     <div className={styles.pctTrack}>
                       <div
                         className={styles.pctFill}
-                        style={{ width: `${pct.toFixed(1)}%` }}
+                        style={{ width: `${row.deleted ? 0 : pct.toFixed(1)}%` }}
                       />
                     </div>
-                    <span className={styles.pctText}>
-                      {formatPercent(node.size, row.parentSize)}
+                    <span
+                      className={mergeClasses(
+                        styles.pctText,
+                        row.deleted && styles.textDeleted
+                      )}
+                    >
+                      {row.deleted ? "—" : formatPercent(node.size, row.parentSize)}
                     </span>
                   </div>
 
                   <div
                     role="gridcell"
-                    className={mergeClasses(styles.numCell, styles.sizeCell)}
+                    className={mergeClasses(
+                      styles.numCell,
+                      styles.sizeCell,
+                      row.deleted && styles.textDeleted
+                    )}
                   >
                     {formatBytes(node.size)}
                   </div>
 
-                  <div role="gridcell" className={styles.numCell}>
+                  <div
+                    role="gridcell"
+                    className={mergeClasses(
+                      styles.numCell,
+                      row.deleted && styles.textDeleted
+                    )}
+                  >
                     {node.isDir ? formatCount(node.files) : "—"}
                   </div>
 
-                  <div role="gridcell" className={styles.numCell}>
+                  <div
+                    role="gridcell"
+                    className={mergeClasses(
+                      styles.numCell,
+                      row.deleted && styles.textDeleted
+                    )}
+                  >
                     {node.isDir ? formatCount(node.dirs) : "—"}
                   </div>
 
-                  <div role="gridcell" className={styles.numCell}>
+                  <div
+                    role="gridcell"
+                    className={mergeClasses(
+                      styles.numCell,
+                      row.deleted && styles.textDeleted
+                    )}
+                  >
                     <Tooltip
                       content={formatFullDate(node.modified)}
                       relationship="label"

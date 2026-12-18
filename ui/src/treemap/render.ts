@@ -1,5 +1,6 @@
 import { tokens } from "@fluentui/react-components";
 import { getExtColor, resolveTokenColor } from "../lib/colors";
+import type { NodeId } from "../types";
 import type { TreemapRect } from "./layout";
 
 export interface TreemapThemeColors {
@@ -13,6 +14,7 @@ export interface TreemapThemeColors {
   labelFg: string;
   hoverStroke: string;
   hoverFill: string;
+  deletedFill: string;
   fontFamily: string;
   caption1Size: string;
   caption2Size: string;
@@ -30,10 +32,29 @@ export function resolveTreemapTheme(el?: Element | null): TreemapThemeColors {
     labelFg: resolveTokenColor(tokens.colorNeutralForegroundOnBrand, el),
     hoverStroke: resolveTokenColor(tokens.colorBrandStroke1, el),
     hoverFill: resolveTokenColor(tokens.colorBrandBackground, el),
+    deletedFill: resolveTokenColor(tokens.colorPaletteRedBackground3, el),
     fontFamily: resolveTokenColor(tokens.fontFamilyBase, el),
     caption1Size: resolveTokenColor(tokens.fontSizeBase200, el),
     caption2Size: resolveTokenColor(tokens.fontSizeBase100, el),
   };
+}
+
+export function buildDeletedRectSet(
+  rects: readonly TreemapRect[],
+  deletedIds: ReadonlySet<NodeId>
+): Set<NodeId> {
+  const marked = new Set<NodeId>();
+  if (deletedIds.size === 0) return marked;
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i];
+    if (
+      deletedIds.has(r.node.id) ||
+      (r.parentId !== null && marked.has(r.parentId))
+    ) {
+      marked.add(r.node.id);
+    }
+  }
+  return marked;
 }
 
 export function renderBaseLayer(
@@ -42,6 +63,7 @@ export function renderBaseLayer(
   width: number,
   height: number,
   highlightExt: string | null,
+  markedDeleted: ReadonlySet<NodeId>,
   themeEl?: Element | null
 ): void {
   const theme = resolveTreemapTheme(themeEl);
@@ -65,16 +87,39 @@ export function renderBaseLayer(
     const r = rects[i];
     if (!r.isLeafRender) continue;
 
+    const isDeleted = markedDeleted.has(r.node.id);
     const dimmed =
-      highlightExt !== null && r.node.ext.toLowerCase() !== highlightExt;
+      !isDeleted &&
+      highlightExt !== null &&
+      r.node.ext.toLowerCase() !== highlightExt;
 
     ctx.save();
     if (dimmed) {
       ctx.globalAlpha = 0.2;
     }
 
-    ctx.fillStyle = getLeafFill(r.node.ext);
+    ctx.fillStyle = isDeleted ? theme.deletedFill : getLeafFill(r.node.ext);
     ctx.fillRect(r.x, r.y, r.w, r.h);
+
+    // Diagonal hatch so deleted boxes don't read as a red file-type colour.
+    // Lines sit on a global 8px grid, so adjacent deleted leaves form one pattern.
+    if (isDeleted) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(r.x, r.y, r.w, r.h);
+      ctx.clip();
+      ctx.beginPath();
+      const start = Math.floor((r.x + r.y) / 8) * 8;
+      for (let d = start; d < r.x + r.w + r.y + r.h; d += 8) {
+        ctx.moveTo(d - r.y, r.y);
+        ctx.lineTo(d - r.y - r.h, r.y + r.h);
+      }
+      ctx.globalAlpha *= 0.35;
+      ctx.strokeStyle = theme.highlightColor;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Subtle cushion shading using resolved Fluent neutral tokens + globalAlpha
     if (r.w >= 4 && r.h >= 4) {
@@ -153,7 +198,9 @@ export function renderBaseLayer(
       ctx.restore();
     }
 
-    ctx.strokeStyle = theme.frameStroke;
+    ctx.strokeStyle = markedDeleted.has(r.node.id)
+      ? theme.deletedFill
+      : theme.frameStroke;
     ctx.lineWidth = 1;
     ctx.strokeRect(
       r.x + 0.5,

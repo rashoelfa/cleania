@@ -58,6 +58,8 @@ export interface AnalyzerContextValue {
   scanProgress: ScanProgress | null;
   scanError: string | null;
   revision: number;
+  scanRevision: number;
+  deletedNodes: Map<NodeId, { node: NodeView; parentId: NodeId | null }>;
   childrenCache: Map<NodeId, NodeView[]>;
   nodesById: Map<NodeId, NodeView>;
   parentById: Map<NodeId, NodeId>;
@@ -109,6 +111,10 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  const [scanRevision, setScanRevision] = useState(0);
+  const [deletedNodes, setDeletedNodes] = useState<
+    Map<NodeId, { node: NodeView; parentId: NodeId | null }>
+  >(() => new Map());
 
   const [childrenCache, setChildrenCache] = useState<Map<NodeId, NodeView[]>>(
     () => new Map()
@@ -141,24 +147,27 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
   const pathByIdRef = useRef(pathById);
   pathByIdRef.current = pathById;
 
-  useEffect(() => {
-    let active = true;
+  // Free space changes outside the app (and after our own deletes), so re-read it
+  // on startup, on window focus, and after every scan or delete.
+  const refreshDrives = useCallback(() => {
     ipc
       .listDrives()
       .then((list) => {
-        if (!active) return;
         setDrives(list);
         if (list.length > 0) {
           setSelectedDrivePath((prev) => prev || list[0].path);
         }
       })
       .catch(() => {
-        // ignore drive list failure on startup
+        // keep the previous list
       });
-    return () => {
-      active = false;
-    };
   }, []);
+
+  useEffect(() => {
+    refreshDrives();
+    window.addEventListener("focus", refreshDrives);
+    return () => window.removeEventListener("focus", refreshDrives);
+  }, [refreshDrives]);
 
   const loadChildren = useCallback(
     async (id: NodeId, force = false): Promise<NodeView[]> => {
@@ -245,10 +254,12 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
         setPathById(nextPaths);
         setChildrenCache(nextChildren);
         setSelection(new Map());
+        setDeletedNodes(new Map());
         setScanRoot(root);
         setZoomId(root.id);
         setAncestors([root]);
         setRevision((r) => r + 1);
+        setScanRevision((r) => r + 1);
       } catch (err) {
         const msg = typeof err === "string" ? err : String(err);
         if (msg.toLowerCase().includes("cancel")) {
@@ -260,9 +271,10 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       } finally {
         setScanning(false);
         setScanProgress(null);
+        refreshDrives();
       }
     },
-    [onToast]
+    [onToast, refreshDrives]
   );
 
   const cancelScan = useCallback(async () => {
@@ -455,6 +467,25 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
         }
       }
 
+      const newlyDeleted: Array<
+        [NodeId, { node: NodeView; parentId: NodeId | null }]
+      > = [];
+      for (const id of deletedIds) {
+        const node = nodesByIdRef.current.get(id);
+        if (!node) continue;
+        newlyDeleted.push([
+          id,
+          { node, parentId: parentByIdRef.current.get(id) ?? null },
+        ]);
+      }
+      if (newlyDeleted.length > 0) {
+        setDeletedNodes((prev) => {
+          const next = new Map(prev);
+          for (const [id, entry] of newlyDeleted) next.set(id, entry);
+          return next;
+        });
+      }
+
       // Drop deleted items from selection
       setSelection((prev) => {
         const next = new Map(prev);
@@ -539,8 +570,9 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       return null;
     } finally {
       setDeleting(false);
+      refreshDrives();
     }
-  }, [pendingDelete, deleting, zoomId, onToast]);
+  }, [pendingDelete, deleting, zoomId, onToast, refreshDrives]);
 
   const zoomNode = useMemo(() => {
     if (zoomId === null) return null;
@@ -571,6 +603,8 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       scanProgress,
       scanError,
       revision,
+      scanRevision,
+      deletedNodes,
       childrenCache,
       nodesById,
       parentById,
@@ -607,6 +641,8 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       scanProgress,
       scanError,
       revision,
+      scanRevision,
+      deletedNodes,
       childrenCache,
       nodesById,
       parentById,
