@@ -13,6 +13,7 @@ A fast disk space analyzer, duplicate finder and junk cleaner for Windows 10 and
 [![Downloads](https://img.shields.io/github/downloads/rashoelfa/cleania/total)](https://github.com/rashoelfa/cleania/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
 ![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [Download](#download) · [Features](#features) · [Safety](#safety) · [Command line](#command-line) · [Build from source](#build-from-source)
 
@@ -191,3 +192,7 @@ docs/        Screenshots and a sample report
 ## Contributing
 
 Bug reports and pull requests are welcome. Please [open an issue](https://github.com/rashoelfa/cleania/issues) before starting a large change. Make sure `cargo test --workspace` and `pnpm --dir ui typecheck` pass before you submit.
+
+## License
+
+Cleania is released under the [MIT License](LICENSE).
