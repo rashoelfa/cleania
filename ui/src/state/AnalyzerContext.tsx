@@ -506,14 +506,13 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       setRevision((r) => r + 1);
 
       if (succeeded > 0) {
-        const verb = pendingDelete.permanent
-          ? "Permanently deleted"
-          : "Moved";
-        const suffix = pendingDelete.permanent ? "" : " to the Recycle Bin";
         const noun = succeeded === 1 ? "item" : "items";
+        // Recycled files still occupy the disk until the Recycle Bin is emptied.
         onToast({
           intent: "success",
-          title: `${verb} ${succeeded} ${noun}${suffix}. Freed ${formatBytes(totalFreed)}.`,
+          title: pendingDelete.permanent
+            ? `Deleted ${succeeded} ${noun}. Freed ${formatBytes(totalFreed)}.`
+            : `Moved ${succeeded} ${noun} (${formatBytes(totalFreed)}) to the Recycle Bin. Empty it to free the space.`,
         });
       }
 

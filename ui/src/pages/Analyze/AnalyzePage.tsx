@@ -267,7 +267,7 @@ function readInitialTreemapHeight(): number {
   } catch {
     // ignore storage errors
   }
-  return 230;
+  return 300;
 }
 
 function formatDriveSummary(d: DriveView): string {
@@ -506,7 +506,7 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
       </div>
 
       {/* Scan progress */}
-      {scanning && scanProgress && (
+      {scanning && scanProgress && scanRoot && (
         <div className={styles.progressStrip} role="status" aria-live="polite">
           <ProgressBar />
           <div className={styles.progressMeta}>
@@ -523,7 +523,22 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
       )}
 
       {/* Main body: empty state or results */}
-      {!scanRoot || zoomId === null || !zoomNode ? (
+      {!scanRoot && scanning ? (
+        <div className={styles.emptyState}>
+          <div className={styles.emptyInner} role="status" aria-live="polite">
+            <h1 className={styles.emptyTitle}>Scanning</h1>
+            <p className={styles.emptyDesc}>
+              {scanProgress
+                ? `${formatBytes(scanProgress.bytes)} in ${formatCount(scanProgress.files)} files and ${formatCount(scanProgress.dirs)} folders so far`
+                : "Reading folders"}
+            </p>
+            <ProgressBar />
+            <p className={styles.progressPath} title={scanProgress?.current}>
+              {scanProgress ? truncateMiddle(scanProgress.current, 72) : "\u00a0"}
+            </p>
+          </div>
+        </div>
+      ) : !scanRoot || zoomId === null || !zoomNode ? (
         <div className={styles.emptyState}>
           <div className={styles.emptyInner}>
             <h1 className={styles.emptyTitle}>Analyze disk space</h1>
