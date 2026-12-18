@@ -11,9 +11,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Checkbox,
   Tooltip,
+  createFocusOutlineStyle,
   makeStyles,
   mergeClasses,
+  shorthands,
   tokens,
+  typographyStyles,
 } from "@fluentui/react-components";
 import {
   ArrowDown12Regular,
@@ -23,7 +26,7 @@ import {
   Folder16Filled,
 } from "@fluentui/react-icons";
 import * as ipc from "../../ipc";
-import { getExtColor } from "../../lib/colors";
+import { getExtColorToken } from "../../lib/colors";
 import {
   formatBytes,
   formatCount,
@@ -47,7 +50,7 @@ interface FlatRow {
   expanded: boolean;
 }
 
-const ROW_HEIGHT = 28;
+const ROW_HEIGHT = 32;
 
 const useStyles = makeStyles({
   root: {
@@ -60,13 +63,15 @@ const useStyles = makeStyles({
   },
   header: {
     display: "grid",
-    gridTemplateColumns: "minmax(200px, 1fr) 108px 86px 68px 64px 76px",
+    gridTemplateColumns: "minmax(200px, 1fr) 112px 88px 68px 64px 80px",
     alignItems: "center",
-    height: "28px",
-    padding: "0 8px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
-    fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightSemibold,
+    height: "32px",
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
+    ...typographyStyles.caption1Strong,
     color: tokens.colorNeutralForeground2,
     userSelect: "none",
     flexShrink: 0,
@@ -74,10 +79,21 @@ const useStyles = makeStyles({
   headerCell: {
     display: "flex",
     alignItems: "center",
-    gap: "4px",
+    columnGap: tokens.spacingHorizontalXS,
     cursor: "pointer",
-    padding: "2px 4px",
-    borderRadius: tokens.borderRadiusSmall,
+    paddingTop: tokens.spacingVerticalXXS,
+    paddingBottom: tokens.spacingVerticalXXS,
+    paddingLeft: tokens.spacingHorizontalXS,
+    paddingRight: tokens.spacingHorizontalXS,
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: "transparent",
+    ...shorthands.borderStyle("none"),
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    fontWeight: "inherit",
+    lineHeight: "inherit",
+    color: "inherit",
+    ...createFocusOutlineStyle(),
     ":hover": {
       backgroundColor: tokens.colorSubtleBackgroundHover,
       color: tokens.colorNeutralForeground1,
@@ -91,7 +107,7 @@ const useStyles = makeStyles({
     minHeight: 0,
     overflowY: "auto",
     overflowX: "hidden",
-    outline: "none",
+    ...createFocusOutlineStyle(),
   },
   row: {
     position: "absolute",
@@ -100,10 +116,14 @@ const useStyles = makeStyles({
     width: "100%",
     height: `${ROW_HEIGHT}px`,
     display: "grid",
-    gridTemplateColumns: "minmax(200px, 1fr) 108px 86px 68px 64px 76px",
+    gridTemplateColumns: "minmax(200px, 1fr) 112px 88px 68px 64px 80px",
     alignItems: "center",
-    padding: "0 8px",
-    fontSize: tokens.fontSizeBase200,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke3,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground1,
     cursor: "default",
     userSelect: "none",
@@ -116,32 +136,37 @@ const useStyles = makeStyles({
     ":hover": {
       backgroundColor: tokens.colorSubtleBackgroundSelected,
     },
+    "@media (forced-colors: active)": {
+      backgroundColor: "Highlight",
+      color: "HighlightText",
+    },
   },
   nameCell: {
     display: "flex",
     alignItems: "center",
     minWidth: 0,
-    gap: "2px",
+    columnGap: tokens.spacingHorizontalXXS,
   },
   checkbox: {
-    marginRight: "2px",
+    marginRight: tokens.spacingHorizontalXXS,
   },
   chevronBtn: {
-    width: "18px",
-    height: "18px",
+    width: "20px",
+    height: "20px",
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    border: "none",
-    background: "transparent",
+    ...shorthands.borderStyle("none"),
+    backgroundColor: "transparent",
     color: tokens.colorNeutralForeground2,
-    padding: 0,
+    ...shorthands.padding(0),
     cursor: "pointer",
     flexShrink: 0,
-    borderRadius: tokens.borderRadiusSmall,
+    borderRadius: tokens.borderRadiusMedium,
+    ...createFocusOutlineStyle(),
     transitionProperty: "transform",
-    transitionDuration: "120ms",
-    transitionTimingFunction: "ease-out",
+    transitionDuration: tokens.durationFaster,
+    transitionTimingFunction: tokens.curveEasyEase,
     "@media (prefers-reduced-motion: reduce)": {
       transitionDuration: "0ms",
     },
@@ -153,15 +178,18 @@ const useStyles = makeStyles({
     transform: "rotate(90deg)",
   },
   chevronSpacer: {
-    width: "18px",
-    height: "18px",
+    width: "20px",
+    height: "20px",
     flexShrink: 0,
   },
   icon: {
     flexShrink: 0,
-    marginRight: "4px",
+    marginRight: tokens.spacingHorizontalXS,
     display: "inline-flex",
     alignItems: "center",
+  },
+  folderIcon: {
+    color: tokens.colorPaletteMarigoldForeground1,
   },
   nameText: {
     overflow: "hidden",
@@ -171,23 +199,24 @@ const useStyles = makeStyles({
   pctCell: {
     display: "flex",
     alignItems: "center",
-    gap: "6px",
-    padding: "0 4px",
+    columnGap: tokens.spacingHorizontalSNudge,
+    paddingLeft: tokens.spacingHorizontalXS,
+    paddingRight: tokens.spacingHorizontalXS,
   },
   pctTrack: {
     flex: 1,
     height: "6px",
-    borderRadius: "2px",
-    backgroundColor: tokens.colorNeutralBackground4,
+    borderRadius: tokens.borderRadiusSmall,
+    backgroundColor: tokens.colorNeutralBackground6,
     overflow: "hidden",
   },
   pctFill: {
     height: "100%",
     backgroundColor: tokens.colorBrandBackground,
-    borderRadius: "2px",
+    borderRadius: tokens.borderRadiusSmall,
   },
   pctText: {
-    width: "34px",
+    width: "36px",
     textAlign: "right",
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground2,
@@ -195,7 +224,8 @@ const useStyles = makeStyles({
   },
   numCell: {
     textAlign: "right",
-    padding: "0 4px",
+    paddingLeft: tokens.spacingHorizontalXS,
+    paddingRight: tokens.spacingHorizontalXS,
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground2,
     overflow: "hidden",
@@ -204,12 +234,15 @@ const useStyles = makeStyles({
   },
   sizeCell: {
     color: tokens.colorNeutralForeground1,
-    fontWeight: tokens.fontWeightMedium,
+    fontWeight: tokens.fontWeightSemibold,
   },
   empty: {
-    padding: "24px 16px",
+    paddingTop: tokens.spacingVerticalXXL,
+    paddingBottom: tokens.spacingVerticalXXL,
+    paddingLeft: tokens.spacingHorizontalL,
+    paddingRight: tokens.spacingHorizontalL,
     color: tokens.colorNeutralForeground3,
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.body1,
     textAlign: "center",
   },
 });
@@ -254,7 +287,6 @@ export interface TreeGridProps {
 }
 
 export function TreeGrid({
-  isDark,
   revealNodeId,
   onRevealHandled,
   onContextMenu,
@@ -420,7 +452,10 @@ export function TreeGrid({
       if (current.node.isDir && current.node.hasChildren) {
         if (!current.expanded) {
           await toggleExpand(current.node);
-        } else if (currentIdx + 1 < rows.length && rows[currentIdx + 1].depth > current.depth) {
+        } else if (
+          currentIdx + 1 < rows.length &&
+          rows[currentIdx + 1].depth > current.depth
+        ) {
           setFocusedId(rows[currentIdx + 1].node.id);
         }
       }
@@ -447,7 +482,11 @@ export function TreeGrid({
     } else if (e.key === "Delete" && current) {
       e.preventDefault();
       void requestDelete([current.node.id], e.shiftKey);
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && current) {
+    } else if (
+      (e.ctrlKey || e.metaKey) &&
+      e.key.toLowerCase() === "c" &&
+      current
+    ) {
       e.preventDefault();
       onCopyPath(current.path);
     }
@@ -467,48 +506,54 @@ export function TreeGrid({
   return (
     <div className={styles.root}>
       <div className={styles.header} role="row">
-        <div
+        <button
+          type="button"
           className={styles.headerCell}
           role="columnheader"
           onClick={() => handleSort("name")}
         >
           Name {renderSortIcon("name")}
-        </div>
-        <div
+        </button>
+        <button
+          type="button"
           className={mergeClasses(styles.headerCell, styles.headerRight)}
           role="columnheader"
           onClick={() => handleSort("percent")}
         >
           % of parent {renderSortIcon("percent")}
-        </div>
-        <div
+        </button>
+        <button
+          type="button"
           className={mergeClasses(styles.headerCell, styles.headerRight)}
           role="columnheader"
           onClick={() => handleSort("size")}
         >
           Size {renderSortIcon("size")}
-        </div>
-        <div
+        </button>
+        <button
+          type="button"
           className={mergeClasses(styles.headerCell, styles.headerRight)}
           role="columnheader"
           onClick={() => handleSort("files")}
         >
           Files {renderSortIcon("files")}
-        </div>
-        <div
+        </button>
+        <button
+          type="button"
           className={mergeClasses(styles.headerCell, styles.headerRight)}
           role="columnheader"
           onClick={() => handleSort("dirs")}
         >
           Folders {renderSortIcon("dirs")}
-        </div>
-        <div
+        </button>
+        <button
+          type="button"
           className={mergeClasses(styles.headerCell, styles.headerRight)}
           role="columnheader"
           onClick={() => handleSort("modified")}
         >
           Modified {renderSortIcon("modified")}
-        </div>
+        </button>
       </div>
 
       <div
@@ -597,14 +642,10 @@ export function TreeGrid({
                     )}
                     <span className={styles.icon}>
                       {node.isDir ? (
-                        <Folder16Filled
-                          style={{
-                            color: isDark ? "#F2C94C" : "#D69E2E",
-                          }}
-                        />
+                        <Folder16Filled className={styles.folderIcon} />
                       ) : (
                         <Document16Regular
-                          style={{ color: getExtColor(node.ext, isDark) }}
+                          style={{ color: getExtColorToken(node.ext) }}
                         />
                       )}
                     </span>

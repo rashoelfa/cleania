@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useRef,
@@ -6,21 +7,29 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
+  Breadcrumb,
+  BreadcrumbButton,
+  BreadcrumbDivider,
+  BreadcrumbItem,
   Button,
+  Card,
   Dropdown,
-  Input,
+  Field,
   Option,
   ProgressBar,
+  SearchBox,
+  Text,
+  Toolbar,
+  ToolbarButton,
   makeStyles,
+  shorthands,
   tokens,
+  typographyStyles,
 } from "@fluentui/react-components";
 import {
-  ChevronRight12Regular,
-  Dismiss12Regular,
   FolderOpen20Regular,
   HardDrive20Regular,
   Play20Regular,
-  Search16Regular,
   Stop20Regular,
 } from "@fluentui/react-icons";
 import {
@@ -33,6 +42,8 @@ import { formatBytes, formatCount, truncateMiddle } from "../../lib/format";
 import { useAnalyzer, type ToastNotice } from "../../state/AnalyzerContext";
 import { Treemap } from "../../treemap/Treemap";
 import type { DriveView, NodeId, NodeView } from "../../types";
+import { SidePane } from "./SidePane";
+import { TreeGrid } from "./TreeGrid";
 
 const SPLITTER_KEY = "cleania.treemapHeight";
 
@@ -47,52 +58,64 @@ const useStyles = makeStyles({
   toolbar: {
     display: "flex",
     alignItems: "center",
-    gap: "8px",
-    height: "44px",
-    padding: "0 12px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    columnGap: tokens.spacingHorizontalS,
+    minHeight: "48px",
+    paddingTop: tokens.spacingVerticalXS,
+    paddingBottom: tokens.spacingVerticalXS,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
     flexShrink: 0,
   },
   driveDropdown: {
-    minWidth: "250px",
+    minWidth: "260px",
   },
   driveOption: {
     display: "flex",
     flexDirection: "column",
-    gap: "4px",
+    rowGap: tokens.spacingVerticalXS,
     width: "100%",
-    padding: "2px 0",
+    paddingTop: tokens.spacingVerticalXXS,
+    paddingBottom: tokens.spacingVerticalXXS,
   },
   driveOptionTop: {
     display: "flex",
     justifyContent: "space-between",
-    gap: "12px",
-    fontSize: tokens.fontSizeBase200,
+    columnGap: tokens.spacingHorizontalM,
+    ...typographyStyles.caption1,
     fontVariantNumeric: "tabular-nums",
   },
   driveBarTrack: {
     height: "4px",
     width: "100%",
-    borderRadius: "2px",
-    backgroundColor: tokens.colorNeutralBackground4,
+    borderRadius: tokens.borderRadiusSmall,
+    backgroundColor: tokens.colorNeutralBackground6,
     overflow: "hidden",
   },
   driveBarFill: {
     height: "100%",
     backgroundColor: tokens.colorBrandBackground,
+    borderRadius: tokens.borderRadiusSmall,
   },
   spacer: {
     flex: 1,
   },
-  searchInput: {
+  searchBox: {
     width: "240px",
   },
   progressStrip: {
     display: "flex",
     flexDirection: "column",
-    gap: "4px",
-    padding: "6px 12px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    rowGap: tokens.spacingVerticalXS,
+    paddingTop: tokens.spacingVerticalSNudge,
+    paddingBottom: tokens.spacingVerticalSNudge,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2,
     flexShrink: 0,
   },
@@ -100,12 +123,13 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: "12px",
-    fontSize: tokens.fontSizeBase200,
+    columnGap: tokens.spacingHorizontalM,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground2,
     fontVariantNumeric: "tabular-nums",
   },
   progressPath: {
+    ...typographyStyles.caption1,
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
@@ -115,39 +139,24 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: "12px",
-    minHeight: "30px",
-    padding: "2px 12px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
-    fontSize: tokens.fontSizeBase200,
+    columnGap: tokens.spacingHorizontalM,
+    minHeight: "36px",
+    paddingTop: tokens.spacingVerticalXXS,
+    paddingBottom: tokens.spacingVerticalXXS,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalM,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
     flexShrink: 0,
   },
-  crumbs: {
-    display: "flex",
-    alignItems: "center",
-    gap: "2px",
+  breadcrumbWrap: {
+    minWidth: 0,
     overflowX: "auto",
     whiteSpace: "nowrap",
   },
-  crumbBtn: {
-    border: "none",
-    background: "transparent",
-    color: tokens.colorNeutralForeground2,
-    cursor: "pointer",
-    padding: "2px 5px",
-    borderRadius: tokens.borderRadiusSmall,
-    fontSize: tokens.fontSizeBase200,
-    fontFamily: "inherit",
-    ":hover": {
-      backgroundColor: tokens.colorSubtleBackgroundHover,
-      color: tokens.colorNeutralForeground1,
-    },
-  },
-  crumbCurrent: {
-    color: tokens.colorNeutralForeground1,
-    fontWeight: tokens.fontWeightSemibold,
-  },
   stats: {
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground3,
     fontVariantNumeric: "tabular-nums",
     whiteSpace: "nowrap",
@@ -175,8 +184,14 @@ const useStyles = makeStyles({
     cursor: "row-resize",
     backgroundColor: tokens.colorNeutralStroke2,
     flexShrink: 0,
+    transitionProperty: "background-color",
+    transitionDuration: tokens.durationFaster,
+    transitionTimingFunction: tokens.curveEasyEase,
+    "@media (prefers-reduced-motion: reduce)": {
+      transitionDuration: "0ms",
+    },
     ":hover": {
-      backgroundColor: tokens.colorBrandBackground,
+      backgroundColor: tokens.colorBrandStroke1,
     },
   },
   treemapWrap: {
@@ -190,72 +205,85 @@ const useStyles = makeStyles({
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    padding: "32px 24px",
+    paddingTop: tokens.spacingVerticalXXXL,
+    paddingBottom: tokens.spacingVerticalXXXL,
+    paddingLeft: tokens.spacingHorizontalXXL,
+    paddingRight: tokens.spacingHorizontalXXL,
   },
   emptyInner: {
     width: "100%",
     maxWidth: "560px",
     display: "flex",
     flexDirection: "column",
-    gap: "12px",
+    rowGap: tokens.spacingVerticalM,
   },
-  emptyTitle: {
-    fontFamily: '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
-    fontSize: tokens.fontSizeBase500,
-    fontWeight: tokens.fontWeightSemibold,
-    color: tokens.colorNeutralForeground1,
-    margin: 0,
-  },
-  emptyDesc: {
-    fontSize: tokens.fontSizeBase300,
-    color: tokens.colorNeutralForeground2,
-    margin: 0,
-  },
-  driveList: {
+  emptyHeader: {
     display: "flex",
     flexDirection: "column",
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
-    borderRadius: tokens.borderRadiusMedium,
+    rowGap: tokens.spacingVerticalXS,
+    textAlign: "center",
+    alignItems: "center",
+  },
+  emptyTitle: {
+    ...typographyStyles.title3,
+    fontFamily: '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
+    color: tokens.colorNeutralForeground1,
+    ...shorthands.margin(0),
+  },
+  emptyDesc: {
+    ...typographyStyles.body1,
+    color: tokens.colorNeutralForeground2,
+    ...shorthands.margin(0),
+  },
+  driveCard: {
+    ...shorthands.padding(0),
+    borderRadius: tokens.borderRadiusLarge,
+    boxShadow: tokens.shadow2,
     overflow: "hidden",
-    backgroundColor: tokens.colorNeutralBackground1,
+    rowGap: 0,
   },
   driveRow: {
     display: "flex",
     alignItems: "center",
-    gap: "12px",
-    padding: "12px 16px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    columnGap: tokens.spacingHorizontalM,
+    paddingTop: tokens.spacingVerticalM,
+    paddingBottom: tokens.spacingVerticalM,
+    paddingLeft: tokens.spacingHorizontalL,
+    paddingRight: tokens.spacingHorizontalL,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
     ":last-child": {
-      borderBottom: "none",
+      borderBottomStyle: "none",
     },
+  },
+  driveIcon: {
+    color: tokens.colorNeutralForeground2,
+    flexShrink: 0,
   },
   driveRowInfo: {
     flex: 1,
     minWidth: 0,
     display: "flex",
     flexDirection: "column",
-    gap: "6px",
+    rowGap: tokens.spacingVerticalSNudge,
   },
   driveRowHeader: {
     display: "flex",
     alignItems: "baseline",
     justifyContent: "space-between",
-    gap: "8px",
+    columnGap: tokens.spacingHorizontalS,
   },
   driveRowName: {
-    fontSize: tokens.fontSizeBase300,
-    fontWeight: tokens.fontWeightSemibold,
+    ...typographyStyles.body1Strong,
     color: tokens.colorNeutralForeground1,
   },
   driveRowMeta: {
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground2,
     fontVariantNumeric: "tabular-nums",
   },
 });
-
-import { SidePane } from "./SidePane";
-import { TreeGrid } from "./TreeGrid";
 
 function readInitialTreemapHeight(): number {
   try {
@@ -388,8 +416,12 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
 
   return (
     <div className={styles.root}>
-      {/* Toolbar */}
-      <div className={styles.toolbar}>
+      {/* Command bar */}
+      <Toolbar
+        size="small"
+        className={styles.toolbar}
+        aria-label="Analyze actions"
+      >
         <Dropdown
           size="small"
           className={styles.driveDropdown}
@@ -441,61 +473,47 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
           })}
         </Dropdown>
 
-        <Button
-          size="small"
-          appearance="secondary"
+        <ToolbarButton
+          appearance="subtle"
           icon={<FolderOpen20Regular />}
           onClick={handleChooseFolder}
           disabled={scanning}
         >
           Choose folder…
-        </Button>
+        </ToolbarButton>
 
         {scanning ? (
-          <Button
-            size="small"
-            appearance="secondary"
+          <ToolbarButton
+            appearance="subtle"
             icon={<Stop20Regular />}
             onClick={cancelScan}
           >
             Stop
-          </Button>
+          </ToolbarButton>
         ) : (
-          <Button
-            size="small"
+          <ToolbarButton
             appearance="primary"
             icon={<Play20Regular />}
             onClick={() => void startScan(selectedDrivePath)}
             disabled={!selectedDrivePath}
           >
             Scan
-          </Button>
+          </ToolbarButton>
         )}
 
         <div className={styles.spacer} />
 
-        <Input
+        <SearchBox
           size="small"
-          className={styles.searchInput}
+          className={styles.searchBox}
           placeholder="Search files and folders"
+          aria-label="Search files and folders"
           value={searchInput}
           disabled={!scanRoot}
-          contentBefore={<Search16Regular />}
-          contentAfter={
-            searchInput ? (
-              <Button
-                size="small"
-                appearance="transparent"
-                icon={<Dismiss12Regular />}
-                aria-label="Clear search"
-                onClick={() => {
-                  setSearchInput("");
-                  setDebouncedSearch("");
-                }}
-              />
-            ) : undefined
-          }
-          onChange={(_ev, data) => setSearchInput(data.value)}
+          onChange={(_ev, data) => {
+            setSearchInput(data.value);
+            if (!data.value) setDebouncedSearch("");
+          }}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               setSearchInput("");
@@ -503,22 +521,31 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
             }
           }}
         />
-      </div>
+      </Toolbar>
 
       {/* Scan progress */}
       {scanning && scanProgress && scanRoot && (
         <div className={styles.progressStrip} role="status" aria-live="polite">
-          <ProgressBar />
-          <div className={styles.progressMeta}>
-            <span>
-              {formatCount(scanProgress.files)} files ·{" "}
-              {formatCount(scanProgress.dirs)} folders ·{" "}
-              {formatBytes(scanProgress.bytes)}
-            </span>
-            <span className={styles.progressPath} title={scanProgress.current}>
-              {truncateMiddle(scanProgress.current, 64)}
-            </span>
-          </div>
+          <Field
+            validationState="none"
+            hint={
+              <div className={styles.progressMeta}>
+                <span>
+                  {formatCount(scanProgress.files)} files ·{" "}
+                  {formatCount(scanProgress.dirs)} folders ·{" "}
+                  {formatBytes(scanProgress.bytes)}
+                </span>
+                <span
+                  className={styles.progressPath}
+                  title={scanProgress.current}
+                >
+                  {truncateMiddle(scanProgress.current, 64)}
+                </span>
+              </div>
+            }
+          >
+            <ProgressBar />
+          </Field>
         </div>
       )}
 
@@ -526,44 +553,60 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
       {!scanRoot && scanning ? (
         <div className={styles.emptyState}>
           <div className={styles.emptyInner} role="status" aria-live="polite">
-            <h1 className={styles.emptyTitle}>Scanning</h1>
-            <p className={styles.emptyDesc}>
-              {scanProgress
-                ? `${formatBytes(scanProgress.bytes)} in ${formatCount(scanProgress.files)} files and ${formatCount(scanProgress.dirs)} folders so far`
-                : "Reading folders"}
-            </p>
-            <ProgressBar />
-            <p className={styles.progressPath} title={scanProgress?.current}>
-              {scanProgress ? truncateMiddle(scanProgress.current, 72) : "\u00a0"}
-            </p>
+            <div className={styles.emptyHeader}>
+              <h1 className={styles.emptyTitle}>Scanning</h1>
+              <p className={styles.emptyDesc}>
+                {scanProgress
+                  ? `${formatBytes(scanProgress.bytes)} in ${formatCount(scanProgress.files)} files and ${formatCount(scanProgress.dirs)} folders so far`
+                  : "Reading folders"}
+              </p>
+            </div>
+            <Field
+              validationState="none"
+              hint={
+                <span
+                  className={styles.progressPath}
+                  title={scanProgress?.current}
+                >
+                  {scanProgress
+                    ? truncateMiddle(scanProgress.current, 72)
+                    : "\u00a0"}
+                </span>
+              }
+            >
+              <ProgressBar />
+            </Field>
           </div>
         </div>
       ) : !scanRoot || zoomId === null || !zoomNode ? (
         <div className={styles.emptyState}>
           <div className={styles.emptyInner}>
-            <h1 className={styles.emptyTitle}>Analyze disk space</h1>
-            <p className={styles.emptyDesc}>
-              Select a drive or choose a folder to see where your space is going.
-            </p>
-            <div className={styles.driveList}>
+            <div className={styles.emptyHeader}>
+              <h1 className={styles.emptyTitle}>Analyze disk space</h1>
+              <p className={styles.emptyDesc}>
+                Select a drive or choose a folder to see where your space is
+                going.
+              </p>
+            </div>
+            <Card appearance="outline" className={styles.driveCard}>
               {drives.map((d) => {
                 const used = Math.max(0, d.totalBytes - d.freeBytes);
                 const usedPct =
                   d.totalBytes > 0 ? (used / d.totalBytes) * 100 : 0;
                 return (
                   <div key={d.path} className={styles.driveRow}>
-                    <HardDrive20Regular />
+                    <HardDrive20Regular className={styles.driveIcon} />
                     <div className={styles.driveRowInfo}>
                       <div className={styles.driveRowHeader}>
-                        <span className={styles.driveRowName}>
+                        <Text className={styles.driveRowName}>
                           {d.label
                             ? `${d.label} (${d.path.replace(/\\$/, "")})`
                             : d.path}
-                        </span>
-                        <span className={styles.driveRowMeta}>
+                        </Text>
+                        <Text className={styles.driveRowMeta}>
                           {formatBytes(d.freeBytes)} free of{" "}
                           {formatBytes(d.totalBytes)}
-                        </span>
+                        </Text>
                       </div>
                       <div className={styles.driveBarTrack}>
                         <div
@@ -585,51 +628,40 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
                   </div>
                 );
               })}
-            </div>
+            </Card>
           </div>
         </div>
       ) : (
         <>
           {/* Breadcrumb + stats */}
           <div className={styles.breadcrumbBar}>
-            <nav className={styles.crumbs} aria-label="Folder path">
-              {ancestors.map((crumb, idx) => {
-                const isLast = idx === ancestors.length - 1;
-                return (
-                  <span
-                    key={crumb.id}
-                    style={{ display: "inline-flex", alignItems: "center" }}
-                  >
-                    {idx > 0 && (
-                      <ChevronRight12Regular
-                        style={{
-                          color: tokens.colorNeutralForeground3,
-                          margin: "0 2px",
-                        }}
-                      />
-                    )}
-                    <button
-                      type="button"
-                      className={
-                        isLast
-                          ? `${styles.crumbBtn} ${styles.crumbCurrent}`
-                          : styles.crumbBtn
-                      }
-                      onClick={() => {
-                        if (!isLast) void zoomTo(crumb.id);
-                      }}
-                    >
-                      {crumb.name}
-                    </button>
-                  </span>
-                );
-              })}
-            </nav>
-            <div className={styles.stats}>
+            <div className={styles.breadcrumbWrap}>
+              <Breadcrumb size="small" aria-label="Folder path">
+                {ancestors.map((crumb, idx) => {
+                  const isLast = idx === ancestors.length - 1;
+                  return (
+                    <Fragment key={crumb.id}>
+                      {idx > 0 && <BreadcrumbDivider />}
+                      <BreadcrumbItem>
+                        <BreadcrumbButton
+                          current={isLast}
+                          onClick={() => {
+                            if (!isLast) void zoomTo(crumb.id);
+                          }}
+                        >
+                          {crumb.name}
+                        </BreadcrumbButton>
+                      </BreadcrumbItem>
+                    </Fragment>
+                  );
+                })}
+              </Breadcrumb>
+            </div>
+            <Text className={styles.stats}>
               {formatBytes(zoomNode.size)} · {formatCount(zoomNode.files)} files
               {" · "}
               {formatCount(zoomNode.dirs)} folders
-            </div>
+            </Text>
           </div>
 
           <div className={styles.workspace}>

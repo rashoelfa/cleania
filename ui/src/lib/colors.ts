@@ -1,22 +1,36 @@
-interface CategoryColor {
-  light: string;
-  dark: string;
-}
+import { tokens } from "@fluentui/react-components";
 
-const CATEGORY_COLORS: Record<string, CategoryColor> = {
-  video: { light: "#2B6CB0", dark: "#4A90D9" },
-  image: { light: "#2F855A", dark: "#48BB78" },
-  audio: { light: "#B7791F", dark: "#D69E2E" },
-  archive: { light: "#C05621", dark: "#DD6B20" },
-  exec: { light: "#C53030", dark: "#E55353" },
-  doc: { light: "#6B46C1", dark: "#9F7AEA" },
-  code: { light: "#0987A0", dark: "#38B2AC" },
-  disk: { light: "#97266D", dark: "#D53F8C" },
-  cache: { light: "#718096", dark: "#8C9BAB" },
-  other: { light: "#5A6B7C", dark: "#738699" },
-};
+const CATEGORY_TOKENS = {
+  video: tokens.colorPaletteBlueBorderActive,
+  image: tokens.colorPaletteGreenBorderActive,
+  audio: tokens.colorPaletteMarigoldBorderActive,
+  archive: tokens.colorPaletteDarkOrangeBorderActive,
+  exec: tokens.colorPaletteCranberryBorderActive,
+  doc: tokens.colorPalettePurpleBorderActive,
+  code: tokens.colorPaletteTealBorderActive,
+  disk: tokens.colorPaletteBerryBorderActive,
+  cache: tokens.colorPalettePlatinumBorderActive,
+  other: tokens.colorPaletteSteelBorderActive,
+} as const;
 
-const EXT_CATEGORY: Record<string, keyof typeof CATEGORY_COLORS> = {
+type Category = keyof typeof CATEGORY_TOKENS;
+
+const FALLBACK_PALETTE_TOKENS = [
+  tokens.colorPaletteRoyalBlueBorderActive,
+  tokens.colorPaletteForestBorderActive,
+  tokens.colorPalettePumpkinBorderActive,
+  tokens.colorPaletteMagentaBorderActive,
+  tokens.colorPaletteLavenderBorderActive,
+  tokens.colorPaletteSeafoamBorderActive,
+  tokens.colorPaletteGrapeBorderActive,
+  tokens.colorPaletteCornflowerBorderActive,
+  tokens.colorPaletteGoldBorderActive,
+  tokens.colorPaletteLightTealBorderActive,
+  tokens.colorPalettePlumBorderActive,
+  tokens.colorPaletteNavyBorderActive,
+] as const;
+
+const EXT_CATEGORY: Record<string, Category> = {
   // Video
   mp4: "video",
   mkv: "video",
@@ -120,19 +134,50 @@ function hashString(str: string): number {
   return h >>> 0;
 }
 
-export function getExtColor(ext: string, isDark: boolean): string {
+/**
+ * Returns the Fluent 2 CSS variable token for a file extension.
+ * Shared across DOM (File types swatches, TreeGrid icons) and Canvas (Treemap).
+ */
+export function getExtColorToken(ext: string): string {
   const clean = ext.toLowerCase();
   if (!clean) {
-    return isDark ? CATEGORY_COLORS.other.dark : CATEGORY_COLORS.other.light;
+    return CATEGORY_TOKENS.other;
   }
   const cat = EXT_CATEGORY[clean];
   if (cat) {
-    return isDark ? CATEGORY_COLORS[cat].dark : CATEGORY_COLORS[cat].light;
+    return CATEGORY_TOKENS[cat];
   }
-  const h = hashString(clean) % 360;
-  const s = isDark ? 48 : 52;
-  const l = isDark ? 52 : 44;
-  return `hsl(${h}, ${s}%, ${l}%)`;
+  const idx = hashString(clean) % FALLBACK_PALETTE_TOKENS.length;
+  return FALLBACK_PALETTE_TOKENS[idx];
+}
+
+const VAR_RE = /^var\(\s*(--[^,\s)]+)/;
+
+/**
+ * Resolves a Fluent `tokens.*` CSS variable (e.g. `var(--colorPaletteBlueBorderActive)`)
+ * against the active FluentProvider's computed styles for Canvas 2D rendering.
+ */
+export function resolveTokenColor(
+  tokenVar: string,
+  el?: Element | null
+): string {
+  if (typeof window === "undefined") return tokenVar;
+  const match = VAR_RE.exec(tokenVar);
+  if (!match) return tokenVar;
+  const target = el ?? document.documentElement;
+  const resolved = window
+    .getComputedStyle(target)
+    .getPropertyValue(match[1])
+    .trim();
+  return resolved || tokenVar;
+}
+
+/**
+ * Convenience helper for Canvas callers to get the resolved color for a file extension.
+ */
+export function getExtColor(ext: string, el?: Element | null): string {
+  const token = getExtColorToken(ext);
+  return el ? resolveTokenColor(token, el) : token;
 }
 
 export function formatExtLabel(ext: string): string {

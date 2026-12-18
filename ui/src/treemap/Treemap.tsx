@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { makeStyles, tokens } from "@fluentui/react-components";
+import {
+  makeStyles,
+  shorthands,
+  tokens,
+  typographyStyles,
+} from "@fluentui/react-components";
 import * as ipc from "../ipc";
 import { formatBytes } from "../lib/format";
 import type { NodeId, TreemapNode } from "../types";
@@ -28,27 +33,33 @@ const useStyles = makeStyles({
     alignItems: "center",
     justifyContent: "center",
     color: tokens.colorNeutralForeground3,
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
   },
   tooltip: {
     position: "absolute",
     pointerEvents: "none",
     zIndex: 20,
     maxWidth: "360px",
-    padding: "6px 10px",
+    paddingTop: tokens.spacingVerticalSNudge,
+    paddingBottom: tokens.spacingVerticalSNudge,
+    paddingLeft: tokens.spacingHorizontalMNudge,
+    paddingRight: tokens.spacingHorizontalMNudge,
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground1,
     color: tokens.colorNeutralForeground1,
-    border: `1px solid ${tokens.colorNeutralStroke1}`,
+    ...shorthands.border(
+      tokens.strokeWidthThin,
+      "solid",
+      tokens.colorNeutralStroke1
+    ),
     boxShadow: tokens.shadow16,
-    fontSize: tokens.fontSizeBase200,
-    lineHeight: tokens.lineHeightBase200,
+    ...typographyStyles.caption1,
   },
   tooltipHeader: {
     display: "flex",
     alignItems: "baseline",
     justifyContent: "space-between",
-    gap: "12px",
+    columnGap: tokens.spacingHorizontalM,
     fontWeight: tokens.fontWeightSemibold,
   },
   tooltipSize: {
@@ -57,8 +68,8 @@ const useStyles = makeStyles({
     whiteSpace: "nowrap",
   },
   tooltipPath: {
-    marginTop: "2px",
-    fontSize: tokens.fontSizeBase100,
+    marginTop: tokens.spacingVerticalXXS,
+    ...typographyStyles.caption2,
     color: tokens.colorNeutralForeground3,
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -145,6 +156,7 @@ export function Treemap({
   // Compute layout and render base layer into offscreen canvas
   useEffect(() => {
     const canvas = canvasRef.current;
+    const container = containerRef.current;
     if (!canvas || size.w < 4 || size.h < 4) return;
 
     const dpr = window.devicePixelRatio || 1;
@@ -171,12 +183,19 @@ export function Treemap({
 
     baseCtx.save();
     baseCtx.scale(dpr, dpr);
-    renderBaseLayer(baseCtx, rects, size.w, size.h, isDark, highlightExt);
+    renderBaseLayer(
+      baseCtx,
+      rects,
+      size.w,
+      size.h,
+      highlightExt,
+      container
+    );
     baseCtx.restore();
 
     ctx.save();
     ctx.scale(dpr, dpr);
-    renderHoverOverlay(ctx, base, null, size.w, size.h, isDark);
+    renderHoverOverlay(ctx, base, null, size.w, size.h, container);
     ctx.restore();
   }, [tree, size.w, size.h, isDark, highlightExt, rootPath]);
 
@@ -186,13 +205,21 @@ export function Treemap({
       rafRef.current = null;
       const canvas = canvasRef.current;
       const base = baseCanvasRef.current;
+      const container = containerRef.current;
       if (!canvas || !base || size.w < 4 || size.h < 4) return;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       const dpr = window.devicePixelRatio || 1;
       ctx.save();
       ctx.scale(dpr, dpr);
-      renderHoverOverlay(ctx, base, hoveredRef.current, size.w, size.h, isDark);
+      renderHoverOverlay(
+        ctx,
+        base,
+        hoveredRef.current,
+        size.w,
+        size.h,
+        container
+      );
       ctx.restore();
     });
   };

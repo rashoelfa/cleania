@@ -1,4 +1,11 @@
-import { Button, makeStyles, tokens } from "@fluentui/react-components";
+import {
+  Button,
+  Text,
+  makeStyles,
+  shorthands,
+  tokens,
+  typographyStyles,
+} from "@fluentui/react-components";
 import { Delete20Regular, Dismiss16Regular } from "@fluentui/react-icons";
 import { formatBytes, formatCount } from "../lib/format";
 
@@ -7,30 +14,52 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: "12px",
-    padding: "6px 12px",
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: tokens.colorNeutralBackground1,
+    columnGap: tokens.spacingHorizontalM,
+    paddingTop: tokens.spacingVerticalS,
+    paddingBottom: tokens.spacingVerticalS,
+    paddingLeft: tokens.spacingHorizontalL,
+    paddingRight: tokens.spacingHorizontalL,
+    borderTopWidth: tokens.strokeWidthThin,
+    borderTopStyle: "solid",
+    borderTopColor: tokens.colorNeutralStroke2,
+    backgroundColor: tokens.colorNeutralBackground2,
+    flexShrink: 0,
     animationName: {
       from: { opacity: 0, transform: "translateY(8px)" },
       to: { opacity: 1, transform: "translateY(0)" },
     },
-    animationDuration: "140ms",
-    animationTimingFunction: "ease-out",
+    animationDuration: tokens.durationFaster,
+    animationTimingFunction: tokens.curveDecelerateMid,
     "@media (prefers-reduced-motion: reduce)": {
       animationDuration: "0ms",
     },
+    "@media (forced-colors: active)": {
+      borderTopColor: "CanvasText",
+    },
   },
   info: {
-    fontSize: tokens.fontSizeBase300,
-    fontWeight: tokens.fontWeightSemibold,
+    ...typographyStyles.body1Strong,
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground1,
   },
   actions: {
     display: "flex",
     alignItems: "center",
-    gap: "8px",
+    columnGap: tokens.spacingHorizontalS,
+  },
+  dangerOutline: {
+    color: tokens.colorStatusDangerForeground1,
+    ...shorthands.borderColor(tokens.colorStatusDangerBorder1),
+    ":hover": {
+      color: tokens.colorStatusDangerForeground1,
+      backgroundColor: tokens.colorStatusDangerBackground1,
+      ...shorthands.borderColor(tokens.colorStatusDangerBorder2),
+    },
+    ":active": {
+      color: tokens.colorStatusDangerForeground1,
+      backgroundColor: tokens.colorStatusDangerBackground2,
+      ...shorthands.borderColor(tokens.colorStatusDangerBorder2),
+    },
   },
 });
 
@@ -54,10 +83,10 @@ export function SelectionBar({
 
   return (
     <div className={styles.bar} role="region" aria-label="Selected items">
-      <div className={styles.info}>
+      <Text className={styles.info}>
         {formatCount(count)} {count === 1 ? "item" : "items"} ·{" "}
         {formatBytes(totalBytes)}
-      </div>
+      </Text>
       <div className={styles.actions}>
         <Button
           size="small"
@@ -67,7 +96,12 @@ export function SelectionBar({
         >
           Move to Recycle Bin
         </Button>
-        <Button size="small" appearance="secondary" onClick={onDeletePermanent}>
+        <Button
+          size="small"
+          appearance="outline"
+          className={styles.dangerOutline}
+          onClick={onDeletePermanent}
+        >
           Delete permanently…
         </Button>
         <Button

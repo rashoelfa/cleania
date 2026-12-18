@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Button,
+  Card,
   Checkbox,
-  Input,
+  Field,
   ProgressBar,
+  SpinButton,
+  Text,
+  Toolbar,
+  ToolbarButton,
+  ToolbarDivider,
   Tooltip,
   makeStyles,
+  shorthands,
   tokens,
+  typographyStyles,
 } from "@fluentui/react-components";
 import {
   CheckmarkSquare20Regular,
@@ -37,29 +45,32 @@ const useStyles = makeStyles({
   toolbar: {
     display: "flex",
     alignItems: "center",
-    gap: "8px",
-    height: "44px",
-    padding: "0 12px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    columnGap: tokens.spacingHorizontalS,
+    minHeight: "48px",
+    paddingTop: tokens.spacingVerticalXS,
+    paddingBottom: tokens.spacingVerticalXS,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
     flexShrink: 0,
   },
   scopeLabel: {
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground2,
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
-    maxWidth: "280px",
+    maxWidth: "260px",
   },
-  minSizeWrap: {
-    display: "flex",
+  minSizeField: {
+    display: "inline-flex",
     alignItems: "center",
-    gap: "6px",
-    fontSize: tokens.fontSizeBase200,
-    color: tokens.colorNeutralForeground2,
+    columnGap: tokens.spacingHorizontalSNudge,
   },
   minSizeInput: {
-    width: "74px",
+    width: "84px",
   },
   spacer: {
     flex: 1,
@@ -67,16 +78,21 @@ const useStyles = makeStyles({
   progressStrip: {
     display: "flex",
     flexDirection: "column",
-    gap: "4px",
-    padding: "6px 12px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    rowGap: tokens.spacingVerticalXS,
+    paddingTop: tokens.spacingVerticalSNudge,
+    paddingBottom: tokens.spacingVerticalSNudge,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2,
     flexShrink: 0,
   },
   progressMeta: {
     display: "flex",
     justifyContent: "space-between",
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground2,
     fontVariantNumeric: "tabular-nums",
   },
@@ -84,10 +100,18 @@ const useStyles = makeStyles({
     flex: 1,
     minHeight: 0,
     overflowY: "auto",
-    padding: "12px",
+    paddingTop: tokens.spacingVerticalL,
+    paddingBottom: tokens.spacingVerticalXXL,
+    paddingLeft: tokens.spacingHorizontalL,
+    paddingRight: tokens.spacingHorizontalL,
     display: "flex",
     flexDirection: "column",
-    gap: "12px",
+    rowGap: tokens.spacingVerticalM,
+  },
+  summaryLine: {
+    ...typographyStyles.caption1,
+    color: tokens.colorNeutralForeground2,
+    fontVariantNumeric: "tabular-nums",
   },
   emptyState: {
     flex: 1,
@@ -95,53 +119,73 @@ const useStyles = makeStyles({
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    gap: "10px",
-    padding: "32px 24px",
+    rowGap: tokens.spacingVerticalMNudge,
+    paddingTop: tokens.spacingVerticalXXXL,
+    paddingBottom: tokens.spacingVerticalXXXL,
+    paddingLeft: tokens.spacingHorizontalXXL,
+    paddingRight: tokens.spacingHorizontalXXL,
     textAlign: "center",
   },
   emptyTitle: {
+    ...typographyStyles.title3,
     fontFamily: '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
-    fontSize: tokens.fontSizeBase500,
-    fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground1,
-    margin: 0,
+    ...shorthands.margin(0),
   },
   emptyDesc: {
-    fontSize: tokens.fontSizeBase300,
+    ...typographyStyles.body1,
     color: tokens.colorNeutralForeground2,
-    margin: 0,
+    ...shorthands.margin(0),
     maxWidth: "420px",
   },
   groupCard: {
     flexShrink: 0,
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
-    borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorNeutralBackground1,
+    ...shorthands.padding(0),
+    borderRadius: tokens.borderRadiusLarge,
+    boxShadow: tokens.shadow2,
     overflow: "hidden",
+    rowGap: 0,
   },
   groupHeader: {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    padding: "6px 12px",
+    columnGap: tokens.spacingHorizontalM,
+    paddingTop: tokens.spacingVerticalS,
+    paddingBottom: tokens.spacingVerticalS,
+    paddingLeft: tokens.spacingHorizontalL,
+    paddingRight: tokens.spacingHorizontalL,
     backgroundColor: tokens.colorNeutralBackground2,
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
-    fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightSemibold,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
+  },
+  groupTitle: {
+    ...typographyStyles.body1Strong,
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground1,
   },
+  groupMeta: {
+    ...typographyStyles.caption1,
+    fontVariantNumeric: "tabular-nums",
+    color: tokens.colorNeutralForeground2,
+  },
   row: {
     display: "grid",
-    gridTemplateColumns: "28px minmax(200px, 1fr) 90px auto",
+    gridTemplateColumns: "32px minmax(200px, 1fr) 96px auto",
     alignItems: "center",
-    gap: "8px",
-    minHeight: "30px",
-    padding: "2px 10px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke3}`,
-    fontSize: tokens.fontSizeBase200,
+    columnGap: tokens.spacingHorizontalS,
+    minHeight: "36px",
+    paddingTop: tokens.spacingVerticalXXS,
+    paddingBottom: tokens.spacingVerticalXXS,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke3,
+    ...typographyStyles.caption1,
     ":last-child": {
-      borderBottom: "none",
+      borderBottomStyle: "none",
     },
     ":hover": {
       backgroundColor: tokens.colorSubtleBackgroundHover,
@@ -182,7 +226,7 @@ export function DuplicatesPage({ onGoAnalyze, onToast }: DuplicatesPageProps) {
     lastDeleteReport,
   } = useAnalyzer();
 
-  const [minSizeMb, setMinSizeMb] = useState("1");
+  const [minSizeMb, setMinSizeMb] = useState<number>(1);
   const [searching, setSearching] = useState(false);
   const [progress, setProgress] = useState<DupProgress | null>(null);
   const [groups, setGroups] = useState<DupGroup[] | null>(null);
@@ -218,7 +262,7 @@ export function DuplicatesPage({ onGoAnalyze, onToast }: DuplicatesPageProps) {
 
   const handleFind = async () => {
     if (zoomId === null || searching) return;
-    const mb = Math.max(0, Number(minSizeMb) || 0);
+    const mb = Math.max(0, Number.isFinite(minSizeMb) ? minSizeMb : 0);
     const minBytes = Math.round(mb * 1024 * 1024);
     setSearching(true);
     setProgress({ doneBytes: 0, totalBytes: 0, groups: 0 });
@@ -293,88 +337,108 @@ export function DuplicatesPage({ onGoAnalyze, onToast }: DuplicatesPageProps) {
 
   return (
     <div className={styles.root}>
-      <div className={styles.toolbar}>
-        <span className={styles.scopeLabel} title={zoomPath}>
+      <Toolbar
+        size="small"
+        className={styles.toolbar}
+        aria-label="Duplicates actions"
+      >
+        <Text className={styles.scopeLabel} title={zoomPath}>
           Scope: <strong>{zoomPath}</strong>
-        </span>
+        </Text>
 
-        <label className={styles.minSizeWrap}>
-          <span>Min size (MB)</span>
-          <Input
+        <ToolbarDivider />
+
+        <Field
+          orientation="horizontal"
+          label="Min size (MB)"
+          size="small"
+          className={styles.minSizeField}
+        >
+          <SpinButton
             size="small"
-            type="number"
             min={0}
             step={1}
             className={styles.minSizeInput}
             value={minSizeMb}
             disabled={searching}
-            onChange={(_ev, data) => setMinSizeMb(data.value)}
+            onChange={(_ev, data) => {
+              if (data.value !== undefined && data.value !== null) {
+                setMinSizeMb(Math.max(0, data.value));
+              } else if (data.displayValue !== undefined) {
+                const parsed = Number(data.displayValue);
+                if (Number.isFinite(parsed) && parsed >= 0) {
+                  setMinSizeMb(parsed);
+                }
+              }
+            }}
           />
-        </label>
+        </Field>
 
         {searching ? (
-          <Button
-            size="small"
-            appearance="secondary"
+          <ToolbarButton
+            appearance="subtle"
             icon={<Stop20Regular />}
             onClick={handleStop}
           >
             Stop
-          </Button>
+          </ToolbarButton>
         ) : (
-          <Button
-            size="small"
+          <ToolbarButton
             appearance="primary"
             icon={<Search20Regular />}
             onClick={handleFind}
           >
             Find duplicates
-          </Button>
+          </ToolbarButton>
         )}
 
         <div className={styles.spacer} />
 
         {groups && groups.length > 0 && (
           <>
-            <Button
-              size="small"
-              appearance="secondary"
+            <ToolbarButton
+              appearance="subtle"
               icon={<CheckmarkSquare20Regular />}
               onClick={handleSelectAllButNewest}
             >
               Select all but newest in each group
-            </Button>
-            <Button
-              size="small"
+            </ToolbarButton>
+            <ToolbarButton
               appearance="subtle"
               icon={<Dismiss16Regular />}
               onClick={clearSelection}
               disabled={selectionSummary.count === 0}
             >
               Clear
-            </Button>
+            </ToolbarButton>
           </>
         )}
-      </div>
+      </Toolbar>
 
       {searching && progress && (
         <div className={styles.progressStrip} role="status" aria-live="polite">
-          <ProgressBar
-            value={
-              progress.totalBytes > 0
-                ? Math.min(1, progress.doneBytes / progress.totalBytes)
-                : undefined
+          <Field
+            validationState="none"
+            hint={
+              <div className={styles.progressMeta}>
+                <span>
+                  Checked {formatBytes(progress.doneBytes)}
+                  {progress.totalBytes > 0
+                    ? ` of ${formatBytes(progress.totalBytes)}`
+                    : ""}
+                </span>
+                <span>{formatCount(progress.groups)} groups found</span>
+              </div>
             }
-          />
-          <div className={styles.progressMeta}>
-            <span>
-              Checked {formatBytes(progress.doneBytes)}
-              {progress.totalBytes > 0
-                ? ` of ${formatBytes(progress.totalBytes)}`
-                : ""}
-            </span>
-            <span>{formatCount(progress.groups)} groups found</span>
-          </div>
+          >
+            <ProgressBar
+              value={
+                progress.totalBytes > 0
+                  ? Math.min(1, progress.doneBytes / progress.totalBytes)
+                  : undefined
+              }
+            />
+          </Field>
         </div>
       )}
 
@@ -385,41 +449,48 @@ export function DuplicatesPage({ onGoAnalyze, onToast }: DuplicatesPageProps) {
             Files with identical size and content hash will be grouped by
             reclaimable space.
           </p>
+          <Button
+            appearance="primary"
+            icon={<Search20Regular />}
+            onClick={handleFind}
+          >
+            Find duplicates
+          </Button>
         </div>
       ) : groups && groups.length === 0 ? (
         <div className={styles.emptyState}>
           <h2 className={styles.emptyTitle}>No duplicates found</h2>
           <p className={styles.emptyDesc}>
-            No duplicate files at or above {minSizeMb || "0"} MB were found in{" "}
+            No duplicate files at or above {minSizeMb} MB were found in{" "}
             {zoomPath}.
           </p>
         </div>
       ) : (
         <div className={styles.body}>
           {groups && groups.length > 0 && (
-            <div
-              style={{
-                fontSize: tokens.fontSizeBase200,
-                color: tokens.colorNeutralForeground2,
-                fontVariantNumeric: "tabular-nums",
-              }}
-            >
+            <Text className={styles.summaryLine}>
               {formatCount(groups.length)} duplicate{" "}
               {groups.length === 1 ? "group" : "groups"} ·{" "}
               <strong>{formatBytes(totalReclaimable)}</strong> reclaimable
-            </div>
+            </Text>
           )}
 
           {groups?.map((group) => {
             const reclaimable = group.size * (group.files.length - 1);
             return (
-              <section key={group.hash} className={styles.groupCard}>
+              <Card
+                key={group.hash}
+                appearance="outline"
+                className={styles.groupCard}
+              >
                 <div className={styles.groupHeader}>
-                  <span>
+                  <Text className={styles.groupTitle}>
                     {formatCount(group.files.length)} copies ·{" "}
-                    {formatBytes(group.size)} each · {formatBytes(reclaimable)}{" "}
-                    reclaimable
-                  </span>
+                    {formatBytes(group.size)} each
+                  </Text>
+                  <Text className={styles.groupMeta}>
+                    {formatBytes(reclaimable)} reclaimable
+                  </Text>
                 </div>
                 {group.files.map((file) => {
                   const { checked, inherited } = isNodeChecked(file.id);
@@ -454,7 +525,7 @@ export function DuplicatesPage({ onGoAnalyze, onToast }: DuplicatesPageProps) {
                     </div>
                   );
                 })}
-              </section>
+              </Card>
             );
           })}
         </div>
@@ -464,7 +535,9 @@ export function DuplicatesPage({ onGoAnalyze, onToast }: DuplicatesPageProps) {
         count={selectionSummary.count}
         totalBytes={selectionSummary.totalBytes}
         onRecycle={() => void requestDelete(selectionSummary.ids, false)}
-        onDeletePermanent={() => void requestDelete(selectionSummary.ids, true)}
+        onDeletePermanent={() =>
+          void requestDelete(selectionSummary.ids, true)
+        }
         onClear={clearSelection}
       />
     </div>

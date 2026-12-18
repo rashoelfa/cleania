@@ -1,27 +1,39 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import {
+  AppItemStatic,
   Badge,
   Button,
   FluentProvider,
-  Tab,
-  TabList,
+  NavDrawer,
+  NavDrawerBody,
+  NavDrawerFooter,
+  NavDrawerHeader,
+  NavItem,
   Toast,
   ToastBody,
   ToastTitle,
   Toaster,
   makeStyles,
   mergeClasses,
+  shorthands,
   tokens,
+  typographyStyles,
   useToastController,
   webDarkTheme,
   webLightTheme,
+  type Theme,
 } from "@fluentui/react-components";
 import {
+  Broom20Filled,
   Broom20Regular,
+  CopySelect20Filled,
   CopySelect20Regular,
+  HardDrive20Filled,
   HardDrive20Regular,
   Shield16Regular,
   ShieldCheckmark16Filled,
+  Sparkle20Filled,
+  bundleIcon,
 } from "@fluentui/react-icons";
 import { DeleteDialog } from "./components/DeleteDialog";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -38,7 +50,30 @@ import type { AppInfo } from "./types";
 
 type NavPage = "analyze" | "duplicates" | "cleaner";
 
+const WINDOWS_FONT_BASE =
+  '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif';
+
+const cleaniaLightTheme: Theme = {
+  ...webLightTheme,
+  fontFamilyBase: WINDOWS_FONT_BASE,
+};
+
+const cleaniaDarkTheme: Theme = {
+  ...webDarkTheme,
+  fontFamilyBase: WINDOWS_FONT_BASE,
+};
+
+const AnalyzeIcon = bundleIcon(HardDrive20Filled, HardDrive20Regular);
+const DuplicatesIcon = bundleIcon(CopySelect20Filled, CopySelect20Regular);
+const CleanerIcon = bundleIcon(Broom20Filled, Broom20Regular);
+
 const useStyles = makeStyles({
+  provider: {
+    height: "100%",
+  },
+  providerMica: {
+    backgroundColor: "transparent",
+  },
   shell: {
     display: "flex",
     width: "100vw",
@@ -48,64 +83,101 @@ const useStyles = makeStyles({
     overflow: "hidden",
     backgroundColor: tokens.colorNeutralBackground2,
     color: tokens.colorNeutralForeground1,
-    fontFamily: '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
   },
   shellMica: {
     backgroundColor: "transparent",
   },
-  nav: {
-    width: "200px",
+  navDrawer: {
+    width: "220px",
     flexShrink: 0,
-    display: "flex",
-    flexDirection: "column",
-    justifyContent: "space-between",
-    padding: "12px 8px",
+    backgroundColor: "transparent",
+    borderRightStyle: "none",
+  },
+  navHeader: {
+    paddingTop: tokens.spacingVerticalM,
+    paddingBottom: tokens.spacingVerticalS,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+  },
+  appItem: {
+    ...typographyStyles.subtitle2,
+    fontFamily: '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
+    color: tokens.colorNeutralForeground1,
     backgroundColor: "transparent",
   },
-  navTop: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "8px",
+  appIcon: {
+    color: tokens.colorBrandForeground1,
+    display: "inline-flex",
+    alignItems: "center",
   },
-  brand: {
-    fontFamily: '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
-    fontSize: tokens.fontSizeBase400,
-    fontWeight: tokens.fontWeightSemibold,
-    padding: "4px 10px 8px",
-    color: tokens.colorNeutralForeground1,
+  navBody: {
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+    rowGap: tokens.spacingVerticalXXS,
+  },
+  navItem: {
+    backgroundColor: "transparent",
+    ":hover": {
+      backgroundColor: tokens.colorSubtleBackgroundHover,
+    },
+    ":active": {
+      backgroundColor: tokens.colorSubtleBackgroundPressed,
+    },
+  },
+  navItemSelected: {
+    backgroundColor: tokens.colorSubtleBackgroundSelected,
+    ":hover": {
+      backgroundColor: tokens.colorSubtleBackgroundHover,
+    },
   },
   navFooter: {
-    padding: "8px 6px 2px",
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+    paddingTop: tokens.spacingVerticalS,
+    paddingBottom: tokens.spacingVerticalM,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
     display: "flex",
     flexDirection: "column",
-    gap: "6px",
+    rowGap: tokens.spacingVerticalXS,
   },
   adminBadgeRow: {
     display: "flex",
     alignItems: "center",
-    gap: "6px",
-    padding: "2px 4px",
-    fontSize: tokens.fontSizeBase200,
-    color: tokens.colorNeutralForeground2,
+    columnGap: tokens.spacingHorizontalSNudge,
+    paddingTop: tokens.spacingVerticalXXS,
+    paddingBottom: tokens.spacingVerticalXXS,
+    paddingLeft: tokens.spacingHorizontalXS,
+    paddingRight: tokens.spacingHorizontalXS,
+  },
+  adminIcon: {
+    color: tokens.colorBrandForeground1,
+    flexShrink: 0,
+  },
+  adminBtn: {
+    justifyContent: "flex-start",
+    whiteSpace: "nowrap",
   },
   content: {
     flex: 1,
     minWidth: 0,
     minHeight: 0,
-    margin: "8px 8px 8px 0",
-    borderRadius: tokens.borderRadiusMedium,
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    marginTop: tokens.spacingVerticalS,
+    borderTopLeftRadius: tokens.borderRadiusLarge,
+    borderTopWidth: tokens.strokeWidthThin,
+    borderTopStyle: "solid",
+    borderTopColor: tokens.colorNeutralStroke2,
+    borderLeftWidth: tokens.strokeWidthThin,
+    borderLeftStyle: "solid",
+    borderLeftColor: tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
     overflow: "hidden",
     display: "flex",
     flexDirection: "column",
+    "@media (forced-colors: active)": {
+      ...shorthands.borderColor("CanvasText"),
+    },
   },
-  contentMicaLight: {
-    backgroundColor: "rgba(255, 255, 255, 0.76)",
-  },
-  contentMicaDark: {
-    backgroundColor: "rgba(32, 32, 32, 0.76)",
+  contentMica: {
+    backgroundColor: tokens.colorNeutralBackgroundAlpha2,
   },
   pageSlot: {
     flex: 1,
@@ -184,32 +256,68 @@ function ShellInner({
     <div
       className={mergeClasses(styles.shell, appInfo.mica && styles.shellMica)}
     >
-      <nav className={styles.nav} aria-label="Main navigation">
-        <div className={styles.navTop}>
-          <div className={styles.brand}>Cleania</div>
-          <TabList
-            vertical
-            selectedValue={page}
-            onTabSelect={(_ev, data) => selectPage(data.value as NavPage)}
+      <NavDrawer
+        open
+        type="inline"
+        selectedValue={page}
+        onNavItemSelect={(_ev, data) => {
+          if (data.value) {
+            selectPage(data.value as NavPage);
+          }
+        }}
+        className={styles.navDrawer}
+        aria-label="Main navigation"
+      >
+        <NavDrawerHeader className={styles.navHeader}>
+          <AppItemStatic
+            className={styles.appItem}
+            icon={
+              <span className={styles.appIcon}>
+                <Sparkle20Filled />
+              </span>
+            }
           >
-            <Tab value="analyze" icon={<HardDrive20Regular />}>
-              Analyze
-            </Tab>
-            <Tab value="duplicates" icon={<CopySelect20Regular />}>
-              Duplicates
-            </Tab>
-            <Tab value="cleaner" icon={<Broom20Regular />}>
-              Cleaner
-            </Tab>
-          </TabList>
-        </div>
+            Cleania
+          </AppItemStatic>
+        </NavDrawerHeader>
 
-        <div className={styles.navFooter}>
+        <NavDrawerBody className={styles.navBody}>
+          <NavItem
+            value="analyze"
+            icon={<AnalyzeIcon />}
+            className={mergeClasses(
+              styles.navItem,
+              page === "analyze" && styles.navItemSelected
+            )}
+          >
+            Analyze
+          </NavItem>
+          <NavItem
+            value="duplicates"
+            icon={<DuplicatesIcon />}
+            className={mergeClasses(
+              styles.navItem,
+              page === "duplicates" && styles.navItemSelected
+            )}
+          >
+            Duplicates
+          </NavItem>
+          <NavItem
+            value="cleaner"
+            icon={<CleanerIcon />}
+            className={mergeClasses(
+              styles.navItem,
+              page === "cleaner" && styles.navItemSelected
+            )}
+          >
+            Cleaner
+          </NavItem>
+        </NavDrawerBody>
+
+        <NavDrawerFooter className={styles.navFooter}>
           {appInfo.admin ? (
             <div className={styles.adminBadgeRow}>
-              <ShieldCheckmark16Filled
-                style={{ color: tokens.colorBrandForeground1 }}
-              />
+              <ShieldCheckmark16Filled className={styles.adminIcon} />
               <Badge appearance="tint" color="brand" size="small">
                 Administrator
               </Badge>
@@ -219,23 +327,19 @@ function ShellInner({
               size="small"
               appearance="subtle"
               icon={<Shield16Regular />}
+              className={styles.adminBtn}
               onClick={() => void handleRelaunchAdmin()}
-              style={{
-                justifyContent: "flex-start",
-                whiteSpace: "nowrap",
-              }}
             >
               Restart as administrator
             </Button>
           )}
-        </div>
-      </nav>
+        </NavDrawerFooter>
+      </NavDrawer>
 
       <main
         className={mergeClasses(
           styles.content,
-          appInfo.mica &&
-            (isDark ? styles.contentMicaDark : styles.contentMicaLight)
+          appInfo.mica && styles.contentMica
         )}
       >
         <UpdateBanner />
@@ -283,6 +387,7 @@ function ShellInner({
 }
 
 export function App() {
+  const styles = useStyles();
   const isDark = usePrefersDark();
   const toasterId = useId();
   const { dispatchToast } = useToastController(toasterId);
@@ -328,11 +433,11 @@ export function App() {
 
   return (
     <FluentProvider
-      theme={isDark ? webDarkTheme : webLightTheme}
-      style={{
-        backgroundColor: info.mica ? "transparent" : undefined,
-        height: "100%",
-      }}
+      theme={isDark ? cleaniaDarkTheme : cleaniaLightTheme}
+      className={mergeClasses(
+        styles.provider,
+        info.mica && styles.providerMica
+      )}
     >
       <AnalyzerProvider onToast={handleToast}>
         <ShellInner

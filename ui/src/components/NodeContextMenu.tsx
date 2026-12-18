@@ -5,6 +5,8 @@ import {
   MenuItem,
   MenuList,
   MenuPopover,
+  makeStyles,
+  tokens,
   type PositioningImperativeRef,
 } from "@fluentui/react-components";
 import {
@@ -15,6 +17,15 @@ import {
   ZoomIn16Regular,
 } from "@fluentui/react-icons";
 import type { NodeView } from "../types";
+
+const useStyles = makeStyles({
+  dangerItem: {
+    color: tokens.colorStatusDangerForeground1,
+    ":hover": {
+      color: tokens.colorStatusDangerForeground1,
+    },
+  },
+});
 
 export interface ContextMenuState {
   node: NodeView;
@@ -44,6 +55,7 @@ export function NodeContextMenu({
   onRecycle,
   onDeletePermanent,
 }: NodeContextMenuProps) {
+  const styles = useStyles();
   const positioningRef = useRef<PositioningImperativeRef>(null);
 
   useEffect(() => {
@@ -115,6 +127,7 @@ export function NodeContextMenu({
             Move to Recycle Bin
           </MenuItem>
           <MenuItem
+            className={styles.dangerItem}
             icon={<Delete16Regular />}
             onClick={() => {
               onDeletePermanent(state.node);

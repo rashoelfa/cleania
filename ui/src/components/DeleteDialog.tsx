@@ -6,51 +6,76 @@ import {
   DialogContent,
   DialogSurface,
   DialogTitle,
+  MessageBar,
+  MessageBarBody,
   Spinner,
+  Text,
   makeStyles,
+  mergeClasses,
+  shorthands,
   tokens,
+  typographyStyles,
 } from "@fluentui/react-components";
 import { formatBytes } from "../lib/format";
 import type { PendingDelete } from "../state/AnalyzerContext";
 
 const useStyles = makeStyles({
-  warning: {
-    color: tokens.colorPaletteRedForeground1,
-    fontWeight: tokens.fontWeightSemibold,
-    marginBottom: "8px",
+  title: {
+    ...typographyStyles.subtitle1,
+  },
+  content: {
+    display: "flex",
+    flexDirection: "column",
+    rowGap: tokens.spacingVerticalS,
   },
   summary: {
-    marginBottom: "8px",
+    ...typographyStyles.body1,
     fontVariantNumeric: "tabular-nums",
   },
   pathList: {
     listStyleType: "none",
-    margin: 0,
-    padding: "8px 10px",
+    ...shorthands.margin(0),
+    paddingTop: tokens.spacingVerticalS,
+    paddingBottom: tokens.spacingVerticalS,
+    paddingLeft: tokens.spacingHorizontalMNudge,
+    paddingRight: tokens.spacingHorizontalMNudge,
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground3,
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    ...shorthands.border(
+      tokens.strokeWidthThin,
+      "solid",
+      tokens.colorNeutralStroke2
+    ),
     display: "flex",
     flexDirection: "column",
-    gap: "4px",
+    rowGap: tokens.spacingVerticalXS,
   },
   pathItem: {
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground2,
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
   more: {
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground3,
-    marginTop: "2px",
+    marginTop: tokens.spacingVerticalXXS,
+  },
+  actionBtn: {
+    whiteSpace: "nowrap",
+    minWidth: "fit-content",
   },
   dangerBtn: {
-    backgroundColor: tokens.colorPaletteRedBackground3,
+    backgroundColor: tokens.colorStatusDangerBackground3,
     color: tokens.colorNeutralForegroundOnBrand,
+    ...shorthands.borderColor("transparent"),
     ":hover": {
-      backgroundColor: tokens.colorPaletteRedForeground1,
+      backgroundColor: tokens.colorStatusDangerBackground3Hover,
+      color: tokens.colorNeutralForegroundOnBrand,
+    },
+    ":active": {
+      backgroundColor: tokens.colorStatusDangerBackground3Pressed,
       color: tokens.colorNeutralForegroundOnBrand,
     },
   },
@@ -87,18 +112,20 @@ export function DeleteDialog({
     >
       <DialogSurface>
         <DialogBody>
-          <DialogTitle>
+          <DialogTitle className={styles.title}>
             {pending.permanent
               ? `Delete ${pending.items.length} ${noun} permanently?`
               : `Move ${pending.items.length} ${noun} to the Recycle Bin?`}
           </DialogTitle>
-          <DialogContent>
+          <DialogContent className={styles.content}>
             {pending.permanent && (
-              <div className={styles.warning}>This can&apos;t be undone.</div>
+              <MessageBar intent="error">
+                <MessageBarBody>This can&apos;t be undone.</MessageBarBody>
+              </MessageBar>
             )}
-            <div className={styles.summary}>
+            <Text className={styles.summary}>
               Total size: <strong>{formatBytes(pending.totalBytes)}</strong>
-            </div>
+            </Text>
             <ul className={styles.pathList}>
               {visible.map((item) => (
                 <li
@@ -114,13 +141,21 @@ export function DeleteDialog({
               )}
             </ul>
           </DialogContent>
-          <DialogActions>
-            <Button appearance="secondary" onClick={onCancel} disabled={deleting}>
+          <DialogActions position="end">
+            <Button
+              appearance="secondary"
+              className={styles.actionBtn}
+              onClick={onCancel}
+              disabled={deleting}
+            >
               Cancel
             </Button>
             <Button
               appearance="primary"
-              className={pending.permanent ? styles.dangerBtn : undefined}
+              className={mergeClasses(
+                styles.actionBtn,
+                pending.permanent && styles.dangerBtn
+              )}
               onClick={onConfirm}
               disabled={deleting}
               icon={deleting ? <Spinner size="tiny" /> : undefined}

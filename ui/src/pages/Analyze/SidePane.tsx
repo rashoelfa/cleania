@@ -3,15 +3,21 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Button,
   Checkbox,
+  InteractionTag,
+  InteractionTagPrimary,
+  InteractionTagSecondary,
   Tab,
   TabList,
+  Text,
+  createFocusOutlineStyle,
   makeStyles,
   mergeClasses,
   tokens,
+  typographyStyles,
 } from "@fluentui/react-components";
 import { Dismiss12Regular } from "@fluentui/react-icons";
 import * as ipc from "../../ipc";
-import { formatExtLabel, getExtColor } from "../../lib/colors";
+import { formatExtLabel, getExtColorToken } from "../../lib/colors";
 import { formatBytes, formatCount, formatPercent } from "../../lib/format";
 import { useAnalyzer } from "../../state/AnalyzerContext";
 import type { ExtStat, FileView, NodeId, NodeView } from "../../types";
@@ -23,42 +29,47 @@ const useStyles = makeStyles({
     width: "340px",
     flexShrink: 0,
     minHeight: 0,
-    borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderLeftWidth: tokens.strokeWidthThin,
+    borderLeftStyle: "solid",
+    borderLeftColor: tokens.colorNeutralStroke2,
   },
   header: {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    padding: "2px 8px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    paddingTop: tokens.spacingVerticalXXS,
+    paddingBottom: tokens.spacingVerticalXXS,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
     minHeight: "36px",
     flexShrink: 0,
   },
   searchTitle: {
-    fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightSemibold,
+    ...typographyStyles.caption1Strong,
     color: tokens.colorNeutralForeground1,
-    padding: "4px 4px",
+    paddingTop: tokens.spacingVerticalXS,
+    paddingBottom: tokens.spacingVerticalXS,
+    paddingLeft: tokens.spacingHorizontalXS,
+    paddingRight: tokens.spacingHorizontalXS,
   },
   filterBar: {
     display: "flex",
     alignItems: "center",
-    gap: "6px",
-    padding: "4px 8px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    columnGap: tokens.spacingHorizontalSNudge,
+    paddingTop: tokens.spacingVerticalXS,
+    paddingBottom: tokens.spacingVerticalXS,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2,
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
+    color: tokens.colorNeutralForeground2,
     flexShrink: 0,
-  },
-  filterChip: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "4px",
-    padding: "2px 6px",
-    borderRadius: tokens.borderRadiusSmall,
-    backgroundColor: tokens.colorBrandBackground2,
-    color: tokens.colorBrandForeground2,
-    fontWeight: tokens.fontWeightSemibold,
   },
   listScroll: {
     flex: 1,
@@ -70,12 +81,14 @@ const useStyles = makeStyles({
     display: "grid",
     gridTemplateColumns: "14px minmax(60px, 1fr) 74px 44px 64px",
     alignItems: "center",
-    gap: "6px",
-    height: "28px",
-    padding: "0 10px",
-    fontSize: tokens.fontSizeBase200,
+    columnGap: tokens.spacingHorizontalSNudge,
+    height: "30px",
+    paddingLeft: tokens.spacingHorizontalMNudge,
+    paddingRight: tokens.spacingHorizontalMNudge,
+    ...typographyStyles.caption1,
     cursor: "pointer",
     userSelect: "none",
+    ...createFocusOutlineStyle(),
     ":hover": {
       backgroundColor: tokens.colorSubtleBackgroundHover,
     },
@@ -85,12 +98,17 @@ const useStyles = makeStyles({
     ":hover": {
       backgroundColor: tokens.colorSubtleBackgroundSelected,
     },
+    "@media (forced-colors: active)": {
+      backgroundColor: "Highlight",
+      color: "HighlightText",
+    },
   },
   swatch: {
     width: "10px",
     height: "10px",
-    borderRadius: "2px",
+    borderRadius: tokens.borderRadiusSmall,
     flexShrink: 0,
+    display: "inline-block",
   },
   extName: {
     overflow: "hidden",
@@ -107,19 +125,22 @@ const useStyles = makeStyles({
   },
   sizeStrong: {
     color: tokens.colorNeutralForeground1,
-    fontWeight: tokens.fontWeightMedium,
+    fontWeight: tokens.fontWeightSemibold,
   },
   fileRow: {
     position: "absolute",
     top: 0,
     left: 0,
     width: "100%",
-    height: "42px",
+    height: "44px",
     display: "flex",
     alignItems: "center",
-    gap: "6px",
-    padding: "0 8px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke3}`,
+    columnGap: tokens.spacingHorizontalSNudge,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke3,
     userSelect: "none",
     ":hover": {
       backgroundColor: tokens.colorSubtleBackgroundHover,
@@ -135,28 +156,30 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "baseline",
     justifyContent: "space-between",
-    gap: "8px",
+    columnGap: tokens.spacingHorizontalS,
   },
   fileName: {
-    fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightMedium,
+    ...typographyStyles.caption1Strong,
     color: tokens.colorNeutralForeground1,
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
   filePath: {
-    fontSize: tokens.fontSizeBase100,
+    ...typographyStyles.caption2,
     color: tokens.colorNeutralForeground3,
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
   empty: {
-    padding: "20px 12px",
+    paddingTop: tokens.spacingVerticalXL,
+    paddingBottom: tokens.spacingVerticalXL,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
     textAlign: "center",
     color: tokens.colorNeutralForeground3,
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
   },
 });
 
@@ -175,7 +198,6 @@ export interface SidePaneProps {
 export function SidePane({
   zoomId,
   zoomSize,
-  isDark,
   revision,
   searchQuery,
   onClearSearch,
@@ -258,7 +280,7 @@ export function SidePane({
   const fileVirtualizer = useVirtualizer({
     count: activeFileList.length,
     getScrollElement: () => listScrollRef.current,
-    estimateSize: () => 42,
+    estimateSize: () => 44,
     overscan: 10,
   });
 
@@ -276,9 +298,9 @@ export function SidePane({
       <div className={styles.header}>
         {isSearching ? (
           <>
-            <span className={styles.searchTitle}>
+            <Text className={styles.searchTitle}>
               Search results ({formatCount(searchResults.length)})
-            </span>
+            </Text>
             <Button
               size="small"
               appearance="subtle"
@@ -306,21 +328,23 @@ export function SidePane({
       {!isSearching && tab === "largest" && highlightExt !== null && (
         <div className={styles.filterBar}>
           <span>Filtered by</span>
-          <span className={styles.filterChip}>
-            <span
-              className={styles.swatch}
-              style={{ backgroundColor: getExtColor(highlightExt, isDark) }}
-            />
-            {formatExtLabel(highlightExt)}
-            <Button
-              size="small"
-              appearance="transparent"
-              icon={<Dismiss12Regular />}
-              onClick={() => onSelectExt(null)}
+          <InteractionTag size="extra-small" appearance="brand">
+            <InteractionTagPrimary
+              hasSecondaryAction
+              icon={
+                <span
+                  className={styles.swatch}
+                  style={{ backgroundColor: getExtColorToken(highlightExt) }}
+                />
+              }
+            >
+              {formatExtLabel(highlightExt)}
+            </InteractionTagPrimary>
+            <InteractionTagSecondary
               aria-label="Remove filter"
-              style={{ minWidth: "16px", padding: 0, height: "16px" }}
+              onClick={() => onSelectExt(null)}
             />
-          </span>
+          </InteractionTag>
         </div>
       )}
 
@@ -334,16 +358,25 @@ export function SidePane({
               return (
                 <div
                   key={stat.ext || "__none__"}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={active}
                   className={mergeClasses(
                     styles.extRow,
                     active && styles.extRowActive
                   )}
                   onClick={() => handleExtClick(stat.ext)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      handleExtClick(stat.ext);
+                    }
+                  }}
                   title={`${formatExtLabel(stat.ext)} — ${formatBytes(stat.bytes)} (${formatCount(stat.files)} files)`}
                 >
                   <span
                     className={styles.swatch}
-                    style={{ backgroundColor: getExtColor(stat.ext, isDark) }}
+                    style={{ backgroundColor: getExtColorToken(stat.ext) }}
                   />
                   <span className={styles.extName}>
                     {formatExtLabel(stat.ext)}
@@ -404,7 +437,10 @@ export function SidePane({
                           {file.name}
                         </span>
                         <span
-                          className={mergeClasses(styles.num, styles.sizeStrong)}
+                          className={mergeClasses(
+                            styles.num,
+                            styles.sizeStrong
+                          )}
                         >
                           {formatBytes(file.size)}
                         </span>

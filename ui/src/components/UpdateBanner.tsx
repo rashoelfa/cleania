@@ -5,8 +5,10 @@ import {
   MessageBarActions,
   MessageBarBody,
   ProgressBar,
+  Text,
   makeStyles,
   tokens,
+  typographyStyles,
 } from "@fluentui/react-components";
 import { relaunch } from "@tauri-apps/plugin-process";
 import {
@@ -20,25 +22,27 @@ import { formatBytes } from "../lib/format";
 const useStyles = makeStyles({
   bar: {
     flexShrink: 0,
-    borderRadius: 0,
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderRadius: tokens.borderRadiusNone,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
   },
   body: {
     display: "flex",
     flexDirection: "column",
-    gap: "4px",
+    rowGap: tokens.spacingVerticalXS,
   },
   progressRow: {
     display: "flex",
     alignItems: "center",
-    gap: "10px",
+    columnGap: tokens.spacingHorizontalMNudge,
   },
   progressBar: {
     flex: 1,
     maxWidth: "280px",
   },
   bytes: {
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground2,
     fontVariantNumeric: "tabular-nums",
     whiteSpace: "nowrap",
@@ -144,24 +148,26 @@ export function UpdateBanner() {
 
   if (state.kind === "downloading") {
     const hasTotal = state.total !== null && state.total > 0;
-    const ratio = hasTotal ? Math.min(state.downloaded / state.total!, 1) : undefined;
+    const ratio = hasTotal
+      ? Math.min(state.downloaded / state.total!, 1)
+      : undefined;
     return (
       <MessageBar className={styles.bar} intent="info" layout="multiline">
         <MessageBarBody className={styles.body}>
-          <span>
+          <Text>
             {state.finished
               ? `Installing Cleania ${update.version}…`
               : `Downloading Cleania ${update.version}…`}
-          </span>
+          </Text>
           <div className={styles.progressRow}>
             <ProgressBar
               className={styles.progressBar}
               value={state.finished ? 1 : ratio}
             />
             {hasTotal && (
-              <span className={styles.bytes}>
+              <Text className={styles.bytes}>
                 {formatBytes(state.downloaded)} / {formatBytes(state.total!)}
-              </span>
+              </Text>
             )}
           </div>
         </MessageBarBody>
@@ -193,9 +199,7 @@ export function UpdateBanner() {
 
   return (
     <MessageBar className={styles.bar} intent="info">
-      <MessageBarBody>
-        Cleania {update.version} is available.
-      </MessageBarBody>
+      <MessageBarBody>Cleania {update.version} is available.</MessageBarBody>
       <MessageBarActions>
         <Button
           size="small"

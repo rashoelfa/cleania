@@ -1,13 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
+  Card,
   Checkbox,
+  Field,
+  InteractionTag,
+  InteractionTagPrimary,
+  InteractionTagSecondary,
   Link,
+  MessageBar,
+  MessageBarActions,
+  MessageBarBody,
   ProgressBar,
   Spinner,
+  Switch,
+  TagGroup,
+  Text,
+  Tooltip,
   makeStyles,
   mergeClasses,
+  shorthands,
   tokens,
+  typographyStyles,
 } from "@fluentui/react-components";
 import {
   Add16Regular,
@@ -50,52 +64,56 @@ const useStyles = makeStyles({
     flex: 1,
     minHeight: 0,
     overflowY: "auto",
-    padding: "16px 20px 24px",
+    paddingTop: tokens.spacingVerticalL,
+    paddingBottom: tokens.spacingVerticalXXL,
+    paddingLeft: tokens.spacingHorizontalXL,
+    paddingRight: tokens.spacingHorizontalXL,
   },
   inner: {
     maxWidth: "820px",
-    margin: "0 auto",
+    marginLeft: "auto",
+    marginRight: "auto",
     display: "flex",
     flexDirection: "column",
-    gap: "14px",
+    rowGap: tokens.spacingVerticalM,
   },
-  meterHeader: {
+  meterCard: {
+    paddingTop: tokens.spacingVerticalM,
+    paddingBottom: tokens.spacingVerticalM,
+    paddingLeft: tokens.spacingHorizontalL,
+    paddingRight: tokens.spacingHorizontalL,
+    borderRadius: tokens.borderRadiusLarge,
+    boxShadow: tokens.shadow2,
     display: "flex",
     flexDirection: "column",
-    gap: "10px",
-    padding: "14px 16px",
-    borderRadius: tokens.borderRadiusMedium,
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: tokens.colorNeutralBackground1,
+    rowGap: tokens.spacingVerticalMNudge,
   },
   heroRow: {
     display: "flex",
     alignItems: "baseline",
     justifyContent: "space-between",
-    gap: "12px",
+    columnGap: tokens.spacingHorizontalM,
   },
   heroReading: {
     display: "flex",
     alignItems: "baseline",
-    gap: "8px",
+    columnGap: tokens.spacingHorizontalS,
   },
   freeValue: {
+    ...typographyStyles.title2,
     fontFamily: '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
-    fontSize: tokens.fontSizeHero700,
-    fontWeight: tokens.fontWeightSemibold,
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground1,
-    lineHeight: 1.15,
   },
   freeLabel: {
-    fontSize: tokens.fontSizeBase300,
+    ...typographyStyles.body1,
     color: tokens.colorNeutralForeground2,
   },
   meterBar: {
     height: "10px",
     width: "100%",
-    borderRadius: "4px",
-    backgroundColor: tokens.colorNeutralBackground4,
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: tokens.colorNeutralBackground6,
     overflow: "hidden",
     display: "flex",
   },
@@ -103,7 +121,8 @@ const useStyles = makeStyles({
     height: "100%",
     backgroundColor: tokens.colorNeutralForeground3,
     transitionProperty: "width",
-    transitionDuration: "300ms",
+    transitionDuration: tokens.durationNormal,
+    transitionTimingFunction: tokens.curveEasyEase,
     "@media (prefers-reduced-motion: reduce)": {
       transitionDuration: "0ms",
     },
@@ -112,7 +131,8 @@ const useStyles = makeStyles({
     height: "100%",
     backgroundColor: tokens.colorBrandBackground,
     transitionProperty: "width",
-    transitionDuration: "200ms",
+    transitionDuration: tokens.durationFast,
+    transitionTimingFunction: tokens.curveDecelerateMid,
     "@media (prefers-reduced-motion: reduce)": {
       transitionDuration: "0ms",
     },
@@ -120,98 +140,110 @@ const useStyles = makeStyles({
   legend: {
     display: "flex",
     alignItems: "center",
-    gap: "16px",
+    columnGap: tokens.spacingHorizontalL,
+    rowGap: tokens.spacingVerticalXS,
     flexWrap: "wrap",
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground2,
     fontVariantNumeric: "tabular-nums",
   },
   legendItem: {
     display: "inline-flex",
     alignItems: "center",
-    gap: "6px",
+    columnGap: tokens.spacingHorizontalSNudge,
   },
   swatch: {
     width: "10px",
     height: "10px",
-    borderRadius: "2px",
+    borderRadius: tokens.borderRadiusSmall,
   },
-  optionsBlock: {
+  swatchUsed: {
+    backgroundColor: tokens.colorNeutralForeground3,
+  },
+  swatchSelected: {
+    backgroundColor: tokens.colorBrandBackground,
+  },
+  swatchFree: {
+    backgroundColor: tokens.colorNeutralBackground6,
+  },
+  optionsCard: {
+    paddingTop: tokens.spacingVerticalM,
+    paddingBottom: tokens.spacingVerticalM,
+    paddingLeft: tokens.spacingHorizontalL,
+    paddingRight: tokens.spacingHorizontalL,
+    borderRadius: tokens.borderRadiusLarge,
+    boxShadow: tokens.shadow2,
     display: "flex",
     flexDirection: "column",
-    gap: "8px",
-    paddingTop: "6px",
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+    rowGap: tokens.spacingVerticalM,
   },
-  optionsRow: {
+  switchRow: {
     display: "flex",
     alignItems: "center",
     flexWrap: "wrap",
-    gap: "10px",
-    fontSize: tokens.fontSizeBase200,
+    columnGap: tokens.spacingHorizontalL,
+    rowGap: tokens.spacingVerticalXS,
   },
-  optionsLabel: {
-    color: tokens.colorNeutralForeground2,
-    fontWeight: tokens.fontWeightSemibold,
-  },
-  chip: {
-    display: "inline-flex",
+  foldersRow: {
+    display: "flex",
     alignItems: "center",
-    gap: "4px",
-    padding: "2px 6px 2px 8px",
-    borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorNeutralBackground3,
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
-    fontSize: tokens.fontSizeBase200,
-    color: tokens.colorNeutralForeground1,
+    flexWrap: "wrap",
+    columnGap: tokens.spacingHorizontalS,
+    rowGap: tokens.spacingVerticalXS,
   },
-  inlineError: {
-    color: tokens.colorPaletteRedForeground1,
-    fontSize: tokens.fontSizeBase200,
-    margin: 0,
+  tagGroup: {
+    flexWrap: "wrap",
+    rowGap: tokens.spacingVerticalXS,
   },
   scanStatus: {
-    padding: "24px 12px",
+    paddingTop: tokens.spacingVerticalXXL,
+    paddingBottom: tokens.spacingVerticalXXL,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
     textAlign: "center",
     color: tokens.colorNeutralForeground2,
-    fontSize: tokens.fontSizeBase300,
+    ...typographyStyles.body1,
   },
   groupCard: {
     flexShrink: 0,
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
-    borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorNeutralBackground1,
+    ...shorthands.padding(0),
+    borderRadius: tokens.borderRadiusLarge,
+    boxShadow: tokens.shadow2,
     overflow: "hidden",
+    rowGap: 0,
   },
   groupHeader: {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: "10px",
-    padding: "8px 12px",
+    columnGap: tokens.spacingHorizontalMNudge,
+    paddingTop: tokens.spacingVerticalS,
+    paddingBottom: tokens.spacingVerticalS,
+    paddingLeft: tokens.spacingHorizontalL,
+    paddingRight: tokens.spacingHorizontalM,
     backgroundColor: tokens.colorNeutralBackground2,
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
   },
   groupHeaderLeft: {
     display: "flex",
     alignItems: "center",
-    gap: "8px",
+    columnGap: tokens.spacingHorizontalS,
     flexWrap: "wrap",
   },
   groupTitle: {
-    fontSize: tokens.fontSizeBase300,
-    fontWeight: tokens.fontWeightSemibold,
+    ...typographyStyles.subtitle2,
     color: tokens.colorNeutralForeground1,
-    margin: 0,
+    ...shorthands.margin(0),
   },
   groupHeaderRight: {
     display: "flex",
     alignItems: "center",
-    gap: "8px",
+    columnGap: tokens.spacingHorizontalS,
   },
   groupSize: {
-    fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightSemibold,
+    ...typographyStyles.caption1Strong,
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground2,
   },
@@ -219,11 +251,19 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "flex-start",
     justifyContent: "space-between",
-    gap: "12px",
-    padding: "6px 12px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke3}`,
+    columnGap: tokens.spacingHorizontalM,
+    paddingTop: tokens.spacingVerticalS,
+    paddingBottom: tokens.spacingVerticalS,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke3,
     ":last-child": {
-      borderBottom: "none",
+      borderBottomStyle: "none",
+    },
+    ":hover": {
+      backgroundColor: tokens.colorSubtleBackgroundHover,
     },
   },
   itemDisabled: {
@@ -232,7 +272,7 @@ const useStyles = makeStyles({
   itemMain: {
     display: "flex",
     alignItems: "flex-start",
-    gap: "8px",
+    columnGap: tokens.spacingHorizontalS,
     minWidth: 0,
     flex: 1,
   },
@@ -240,119 +280,114 @@ const useStyles = makeStyles({
     display: "flex",
     flexDirection: "column",
     minWidth: 0,
-    gap: "1px",
+    rowGap: tokens.spacingVerticalXXS,
+    paddingTop: tokens.spacingVerticalXXS,
   },
   itemTitle: {
-    fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightMedium,
+    ...typographyStyles.body1Strong,
     color: tokens.colorNeutralForeground1,
   },
   itemLocation: {
-    fontSize: tokens.fontSizeBase100,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground3,
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
   itemNote: {
-    fontSize: tokens.fontSizeBase100,
+    ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground2,
   },
   itemSide: {
     display: "flex",
     alignItems: "center",
-    gap: "6px",
+    columnGap: tokens.spacingHorizontalSNudge,
     flexShrink: 0,
+    paddingTop: tokens.spacingVerticalXXS,
   },
   itemSizeCol: {
     display: "flex",
     flexDirection: "column",
     alignItems: "flex-end",
-    gap: "2px",
+    rowGap: tokens.spacingVerticalXXS,
   },
   itemSize: {
-    fontSize: tokens.fontSizeBase200,
+    ...typographyStyles.caption1Strong,
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground1,
     display: "inline-flex",
     alignItems: "center",
-    gap: "6px",
+    columnGap: tokens.spacingHorizontalSNudge,
     whiteSpace: "nowrap",
   },
   statusOk: {
-    color: tokens.colorPaletteGreenForeground1,
-    fontWeight: tokens.fontWeightSemibold,
+    color: tokens.colorStatusSuccessForeground1,
   },
   statusErr: {
-    color: tokens.colorPaletteRedForeground1,
+    color: tokens.colorStatusDangerForeground1,
     maxWidth: "240px",
     whiteSpace: "normal",
     textAlign: "right",
   },
   itemSkipped: {
-    fontSize: tokens.fontSizeBase100,
+    ...typographyStyles.caption2,
     color: tokens.colorNeutralForeground3,
   },
   showMoreRow: {
-    padding: "4px 12px 6px",
-    borderTop: `1px solid ${tokens.colorNeutralStroke3}`,
-  },
-  errorsBlock: {
-    padding: "10px 12px",
-    borderRadius: tokens.borderRadiusMedium,
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: tokens.colorNeutralBackground2,
-    fontSize: tokens.fontSizeBase200,
-    color: tokens.colorNeutralForeground2,
+    paddingTop: tokens.spacingVerticalXS,
+    paddingBottom: tokens.spacingVerticalSNudge,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingRight: tokens.spacingHorizontalM,
+    borderTopWidth: tokens.strokeWidthThin,
+    borderTopStyle: "solid",
+    borderTopColor: tokens.colorNeutralStroke3,
   },
   footer: {
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: tokens.colorNeutralBackground1,
-    padding: "10px 20px",
+    borderTopWidth: tokens.strokeWidthThin,
+    borderTopStyle: "solid",
+    borderTopColor: tokens.colorNeutralStroke2,
+    backgroundColor: tokens.colorNeutralBackground2,
+    paddingTop: tokens.spacingVerticalM,
+    paddingBottom: tokens.spacingVerticalM,
+    paddingLeft: tokens.spacingHorizontalXL,
+    paddingRight: tokens.spacingHorizontalXL,
     flexShrink: 0,
   },
   footerInner: {
     maxWidth: "820px",
-    margin: "0 auto",
+    marginLeft: "auto",
+    marginRight: "auto",
     display: "flex",
     flexDirection: "column",
-    gap: "8px",
+    rowGap: tokens.spacingVerticalS,
   },
   footerNotes: {
     display: "flex",
     flexDirection: "column",
-    gap: "4px",
-    fontSize: tokens.fontSizeBase200,
-    color: tokens.colorNeutralForeground2,
+    rowGap: tokens.spacingVerticalSNudge,
   },
-  footerLine: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    flexWrap: "wrap",
+  wslNote: {
+    ...typographyStyles.caption1,
+    color: tokens.colorNeutralForeground2,
+    fontVariantNumeric: "tabular-nums",
   },
   footerActions: {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: "12px",
+    columnGap: tokens.spacingHorizontalM,
   },
   footerLeft: {
     display: "flex",
     alignItems: "center",
-    gap: "8px",
-  },
-  statusOkText: {
-    color: tokens.colorPaletteGreenForeground1,
-    fontWeight: tokens.fontWeightSemibold,
-  },
-  statusErrText: {
-    color: tokens.colorPaletteRedForeground1,
-    fontWeight: tokens.fontWeightSemibold,
+    columnGap: tokens.spacingHorizontalS,
   },
 });
 
-function buildScanSentence(settings: Settings, report: ScanReport | null): string {
+function buildScanSentence(
+  settings: Settings,
+  report: ScanReport | null
+): string {
   const parts = ["Windows"];
   const distros = new Set<string>();
   if (report?.wslDisks) {
@@ -416,7 +451,8 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
 
   const showPickError = useCallback((reason: string) => {
     setPickError(reason);
-    if (pickTimerRef.current !== null) window.clearTimeout(pickTimerRef.current);
+    if (pickTimerRef.current !== null)
+      window.clearTimeout(pickTimerRef.current);
     pickTimerRef.current = window.setTimeout(() => {
       setPickError(null);
     }, 6000);
@@ -561,7 +597,8 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
 
   const handleAddCustom = async (kind: "folder" | "file") => {
     if (phase !== "idle") return;
-    const raw = kind === "folder" ? await ipc.pickFolder() : await ipc.pickFile();
+    const raw =
+      kind === "folder" ? await ipc.pickFolder() : await ipc.pickFile();
     if (!raw) return;
     try {
       const normalized = await ipc.validateTarget(raw, false);
@@ -720,7 +757,10 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
   const busy = phase !== "idle";
   const letter = report?.drive.letter ?? "C:";
   const totalBytes = Math.max(1, report?.drive.totalBytes ?? 1);
-  const freeBytes = Math.min(totalBytes, Math.max(0, report?.drive.freeBytes ?? 0));
+  const freeBytes = Math.min(
+    totalBytes,
+    Math.max(0, report?.drive.freeBytes ?? 0)
+  );
   const usedTotal = Math.max(0, totalBytes - freeBytes);
   const selectedClamped = Math.min(usedTotal, selectedBytes);
   const usedRemaining = Math.max(0, usedTotal - selectedClamped);
@@ -763,18 +803,18 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
     <div className={styles.root}>
       <div ref={scrollRef} className={styles.scrollArea}>
         <div className={styles.inner}>
-          {/* Drive meter & options */}
-          <header className={styles.meterHeader}>
+          {/* Drive meter card */}
+          <Card appearance="outline" className={styles.meterCard}>
             <div className={styles.heroRow}>
               <div className={styles.heroReading} aria-live="polite">
                 {phase === "scanning" || !report ? (
-                  <span className={styles.freeValue}>Measuring {letter}</span>
+                  <Text className={styles.freeValue}>Measuring {letter}</Text>
                 ) : (
                   <>
-                    <span className={styles.freeValue}>
+                    <Text className={styles.freeValue}>
                       {formatBytes(displayedFree ?? freeBytes)}
-                    </span>
-                    <span className={styles.freeLabel}>free on {letter}</span>
+                    </Text>
+                    <Text className={styles.freeLabel}>free on {letter}</Text>
                   </>
                 )}
               </div>
@@ -799,11 +839,15 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
               >
                 <div
                   className={styles.segUsed}
-                  style={{ width: `${((usedRemaining / totalBytes) * 100).toFixed(3)}%` }}
+                  style={{
+                    width: `${((usedRemaining / totalBytes) * 100).toFixed(3)}%`,
+                  }}
                 />
                 <div
                   className={styles.segSelected}
-                  style={{ width: `${((selectedClamped / totalBytes) * 100).toFixed(3)}%` }}
+                  style={{
+                    width: `${((selectedClamped / totalBytes) * 100).toFixed(3)}%`,
+                  }}
                 />
               </div>
             )}
@@ -812,76 +856,87 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
               <div className={styles.legend}>
                 <span className={styles.legendItem}>
                   <span
-                    className={styles.swatch}
-                    style={{ backgroundColor: tokens.colorNeutralForeground3 }}
+                    className={mergeClasses(styles.swatch, styles.swatchUsed)}
                   />
                   Used <strong>{formatBytes(usedRemaining)}</strong>
                 </span>
                 <span className={styles.legendItem}>
                   <span
-                    className={styles.swatch}
-                    style={{ backgroundColor: tokens.colorBrandBackground }}
+                    className={mergeClasses(
+                      styles.swatch,
+                      styles.swatchSelected
+                    )}
                   />
                   Selected <strong>{formatBytes(selectedClamped)}</strong>
                 </span>
                 <span className={styles.legendItem}>
                   <span
-                    className={styles.swatch}
-                    style={{ backgroundColor: tokens.colorNeutralBackground4 }}
+                    className={mergeClasses(styles.swatch, styles.swatchFree)}
                   />
                   Free <strong>{formatBytes(freeBytes)}</strong>
                 </span>
               </div>
             )}
+          </Card>
 
-            <div className={styles.optionsBlock}>
-              <div className={styles.optionsRow}>
-                <span className={styles.optionsLabel}>Also scan:</span>
-                <Checkbox
+          {/* Options card */}
+          <Card appearance="outline" className={styles.optionsCard}>
+            <Field label="Also scan">
+              <div className={styles.switchRow}>
+                <Switch
                   label="Package caches"
                   checked={settings.devCaches}
                   disabled={busy}
                   onChange={(_ev, data) =>
                     void saveAndScan({
                       ...settings,
-                      devCaches: Boolean(data.checked),
+                      devCaches: data.checked,
                     })
                   }
                 />
-                <Checkbox
+                <Switch
                   label="Docker"
                   checked={settings.docker}
                   disabled={busy}
                   onChange={(_ev, data) =>
                     void saveAndScan({
                       ...settings,
-                      docker: Boolean(data.checked),
+                      docker: data.checked,
                     })
                   }
                 />
               </div>
+            </Field>
 
-              <div className={styles.optionsRow}>
-                <span className={styles.optionsLabel}>Project folders:</span>
-                {settings.devRoots.map((root) => (
-                  <span key={root} className={styles.chip} title={root}>
-                    <span>{shortPathLabel(root)}</span>
-                    <Button
-                      size="small"
-                      appearance="transparent"
-                      icon={<Dismiss12Regular />}
-                      disabled={busy}
-                      aria-label={`Remove ${root}`}
-                      style={{ minWidth: "16px", padding: 0, height: "16px" }}
-                      onClick={() =>
-                        void saveAndScan({
-                          ...settings,
-                          devRoots: settings.devRoots.filter((r) => r !== root),
-                        })
-                      }
-                    />
-                  </span>
-                ))}
+            <Field label="Project folders">
+              <div className={styles.foldersRow}>
+                {settings.devRoots.length > 0 && (
+                  <TagGroup
+                    className={styles.tagGroup}
+                    aria-label="Project folders"
+                    onDismiss={(_ev, data) => {
+                      if (busy) return;
+                      void saveAndScan({
+                        ...settings,
+                        devRoots: settings.devRoots.filter(
+                          (r) => r !== data.value
+                        ),
+                      });
+                    }}
+                  >
+                    {settings.devRoots.map((root) => (
+                      <InteractionTag key={root} value={root} size="small">
+                        <InteractionTagPrimary hasSecondaryAction title={root}>
+                          {shortPathLabel(root)}
+                        </InteractionTagPrimary>
+                        <InteractionTagSecondary
+                          disabled={busy}
+                          aria-label={`Remove ${root}`}
+                        />
+                      </InteractionTag>
+                    ))}
+                  </TagGroup>
+                )}
                 <Button
                   size="small"
                   appearance="subtle"
@@ -892,14 +947,14 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
                   Add project folder
                 </Button>
               </div>
+            </Field>
 
-              {pickError && (
-                <p className={styles.inlineError} role="alert">
-                  {pickError}
-                </p>
-              )}
-            </div>
-          </header>
+            {pickError && (
+              <MessageBar intent="error">
+                <MessageBarBody>{pickError}</MessageBarBody>
+              </MessageBar>
+            )}
+          </Card>
 
           {/* Groups sheet */}
           {phase === "scanning" || !report ? (
@@ -932,7 +987,11 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
                   : group.items;
 
                 return (
-                  <section key={group.id} className={styles.groupCard}>
+                  <Card
+                    key={group.id}
+                    appearance="outline"
+                    className={styles.groupCard}
+                  >
                     <div className={styles.groupHeader}>
                       <div className={styles.groupHeaderLeft}>
                         <h2 className={styles.groupTitle}>{group.title}</h2>
@@ -962,9 +1021,9 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
 
                       {group.items.length > 0 && (
                         <div className={styles.groupHeaderRight}>
-                          <span className={styles.groupSize}>
+                          <Text className={styles.groupSize}>
                             {formatBytes(groupTotal)}
-                          </span>
+                          </Text>
                           <Checkbox
                             aria-label={`Select all in ${group.title}`}
                             checked={groupChecked}
@@ -1081,21 +1140,26 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
                             </div>
 
                             {isCustom && (
-                              <Button
-                                size="small"
-                                appearance="transparent"
-                                icon={<Dismiss12Regular />}
-                                disabled={busy}
-                                aria-label={`Remove ${item.location}`}
-                                onClick={() =>
-                                  void saveAndScan({
-                                    ...settings,
-                                    paths: settings.paths.filter(
-                                      (p) => p !== item.location
-                                    ),
-                                  })
-                                }
-                              />
+                              <Tooltip
+                                content={`Remove ${item.location}`}
+                                relationship="label"
+                              >
+                                <Button
+                                  size="small"
+                                  appearance="transparent"
+                                  icon={<Dismiss12Regular />}
+                                  disabled={busy}
+                                  aria-label={`Remove ${item.location}`}
+                                  onClick={() =>
+                                    void saveAndScan({
+                                      ...settings,
+                                      paths: settings.paths.filter(
+                                        (p) => p !== item.location
+                                      ),
+                                    })
+                                  }
+                                />
+                              </Tooltip>
                             )}
                           </div>
                         </div>
@@ -1122,17 +1186,21 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
                         </Button>
                       </div>
                     )}
-                  </section>
+                  </Card>
                 );
               })}
 
               {report.errors.length > 0 && (
-                <div className={styles.errorsBlock}>
-                  Couldn&apos;t check:{" "}
-                  {report.errors
-                    .map((e) => (e.trim().endsWith(".") ? e.trim() : `${e.trim()}.`))
-                    .join(" ")}
-                </div>
+                <MessageBar intent="warning" layout="multiline">
+                  <MessageBarBody>
+                    Couldn&apos;t check:{" "}
+                    {report.errors
+                      .map((e) =>
+                        e.trim().endsWith(".") ? e.trim() : `${e.trim()}.`
+                      )
+                      .join(" ")}
+                  </MessageBarBody>
+                </MessageBar>
               )}
             </>
           )}
@@ -1144,51 +1212,61 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
         <div className={styles.footerInner}>
           <div className={styles.footerNotes}>
             {report && !report.admin && (
-              <div className={styles.footerLine}>
-                <span>Some items need administrator rights.</span>
-                <Link
-                  disabled={busy}
-                  onClick={() => void handleRelaunchAdmin()}
-                >
-                  Restart as administrator
-                </Link>
-              </div>
+              <MessageBar intent="info">
+                <MessageBarBody>
+                  Some items need administrator rights.
+                </MessageBarBody>
+                <MessageBarActions>
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    disabled={busy}
+                    onClick={() => void handleRelaunchAdmin()}
+                  >
+                    Restart as administrator
+                  </Button>
+                </MessageBarActions>
+              </MessageBar>
             )}
 
             {disks.length > 0 && (
-              <div className={styles.footerLine}>
+              <Text className={styles.wslNote}>
                 {disks
                   .map((d) => {
                     const empty = Math.max(0, d.fileBytes - d.usedBytes);
                     return `WSL disk ${d.distro} takes ${formatBytes(d.fileBytes)} on ${letter}, ${formatBytes(empty)} of it empty.`;
                   })
                   .join(" ")}
-              </div>
+              </Text>
             )}
 
             {compactReason && (
-              <div className={styles.footerLine}>{compactReason}</div>
+              <MessageBar intent="warning">
+                <MessageBarBody>{compactReason}</MessageBarBody>
+              </MessageBar>
             )}
 
             {compactConfirm && (
-              <div className={styles.footerLine}>
-                This closes every WSL window. The freed space then returns to{" "}
-                {letter}.
-              </div>
+              <MessageBar intent="warning">
+                <MessageBarBody>
+                  This closes every WSL window. The freed space then returns to{" "}
+                  {letter}.
+                </MessageBarBody>
+              </MessageBar>
             )}
 
             {statusMessage && (
-              <div
-                className={mergeClasses(
-                  styles.footerLine,
-                  statusMessage.kind === "ok" && styles.statusOkText,
-                  statusMessage.kind === "err" && styles.statusErrText
-                )}
-                role="status"
-                aria-live="polite"
+              <MessageBar
+                intent={
+                  statusMessage.kind === "ok"
+                    ? "success"
+                    : statusMessage.kind === "err"
+                      ? "error"
+                      : "info"
+                }
               >
-                {statusMessage.text}
-              </div>
+                <MessageBarBody>{statusMessage.text}</MessageBarBody>
+              </MessageBar>
             )}
           </div>
 
