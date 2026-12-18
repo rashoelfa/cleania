@@ -77,9 +77,6 @@ const CleanerIcon = bundleIcon(Broom20Filled, Broom20Regular);
 const SettingsIcon = bundleIcon(Settings20Filled, Settings20Regular);
 
 const useStyles = makeStyles({
-  provider: {
-    height: "100%",
-  },
   providerMica: {
     backgroundColor: "transparent",
   },
@@ -478,10 +475,10 @@ export function App() {
   return (
     <FluentProvider
       theme={isDark ? cleaniaDarkTheme : cleaniaLightTheme}
-      className={mergeClasses(
-        styles.provider,
-        info.mica && styles.providerMica
-      )}
+      // Fluent copies this className onto every portal; keep sizing in `style`
+      // or the portals stretch over the whole window and swallow clicks.
+      className={mergeClasses(info.mica && styles.providerMica)}
+      style={{ height: "100%" }}
     >
       <AnalyzerProvider onToast={handleToast}>
         <ShellInner
