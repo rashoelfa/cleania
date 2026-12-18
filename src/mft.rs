@@ -4,6 +4,7 @@
 //! Only raw volume opening (`\\.\X:`) is gated to `#[cfg(windows)]`.
 
 use crate::analyze::{self, NodeSpec, PROGRESS_INTERVAL_MS, ScanProgress, Tree};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,7 +49,7 @@ const FILE_SHARE_READ_WRITE: u32 = 1 | 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MftError {
     Cancelled,
-    Fallback,
+    Fallback(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +68,10 @@ struct DataRun {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MftLayout {
-    runs: Vec<DataRun>,
+    rec0_seq: u16,
+    initial_runs: Vec<DataRun>,
     total_records: usize,
+    has_attr_list: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +100,7 @@ struct ExtensionRecord {
     size: Option<u64>,
     modified: Option<i64>,
     is_reparse: bool,
+    mft_runs: Vec<(u64, Vec<DataRun>)>,
 }
 
 enum ParsedRecord {
@@ -336,48 +340,18 @@ fn resident_value(attr: &[u8]) -> Option<&[u8]> {
     attr.get(val_off..end)
 }
 
-fn attr_list_has_external_data(val: &[u8]) -> bool {
-    let mut pos = 0usize;
-    while pos < val.len() {
-        let Some(entry_type) = u32_at(val, pos) else {
-            return true;
-        };
-        let Some(entry_len) = u16_at(val, pos + 4).map(usize::from) else {
-            return true;
-        };
-        if entry_len < 26 {
-            return true;
-        }
-        let Some(end) = pos.checked_add(entry_len) else {
-            return true;
-        };
-        if end > val.len() {
-            return true;
-        }
-        let Some(name_len) = u8_at(val, pos + 6) else {
-            return true;
-        };
-        let Some(mft_ref) = u64_at(val, pos + 16) else {
-            return true;
-        };
-        if entry_type == ATTR_DATA && name_len == 0 && (mft_ref & REF_RECORD_MASK) != 0 {
-            return true;
-        }
-        pos = end;
-    }
-    false
-}
-
-/// Decode MFT record 0 to discover the runs and total record count of `$MFT`.
+/// Decode MFT record 0 to discover the initial runs and total record count of `$MFT`.
 fn parse_mft_layout(rec0: &mut [u8], boot: &BootSector) -> Option<MftLayout> {
     if !apply_fixups(rec0) {
         return None;
     }
+    let rec0_seq = u16_at(rec0, 0x10)?;
     let flags = u16_at(rec0, 0x16)?;
     if (flags & MFT_FLAG_IN_USE) == 0 {
         return None;
     }
     let mut off = usize::from(u16_at(rec0, 0x14)?);
+    let mut has_attr_list = false;
     let mut found: Option<(Vec<DataRun>, u64)> = None;
 
     while off < rec0.len() {
@@ -397,13 +371,7 @@ fn parse_mft_layout(rec0: &mut [u8], boot: &BootSector) -> Option<MftLayout> {
         let name_len = u8_at(attr, 0x09)?;
 
         if attr_type == ATTR_ATTR_LIST {
-            if non_resident != 0 {
-                return None;
-            }
-            let val = resident_value(attr)?;
-            if attr_list_has_external_data(val) {
-                return None;
-            }
+            has_attr_list = true;
         } else if attr_type == ATTR_DATA && name_len == 0 && non_resident != 0 {
             if u64_at(attr, 0x10)? != 0 {
                 continue;
@@ -415,12 +383,12 @@ fn parse_mft_layout(rec0: &mut [u8], boot: &BootSector) -> Option<MftLayout> {
         }
     }
 
-    let (runs, real_size) = found?;
-    let total_clusters = runs
+    let (initial_runs, real_size) = found?;
+    let total_clusters = initial_runs
         .iter()
         .try_fold(0u64, |acc, r| acc.checked_add(r.clusters))?;
     let total_run_bytes = total_clusters.checked_mul(boot.cluster_size)?;
-    if real_size > total_run_bytes {
+    if !has_attr_list && real_size > total_run_bytes {
         return None;
     }
     let total_records_u64 = real_size / u64::try_from(boot.record_size).ok()?;
@@ -430,8 +398,10 @@ fn parse_mft_layout(rec0: &mut [u8], boot: &BootSector) -> Option<MftLayout> {
     let total_records = usize::try_from(total_records_u64).ok()?;
 
     Some(MftLayout {
-        runs,
+        rec0_seq,
+        initial_runs,
         total_records,
+        has_attr_list,
     })
 }
 
@@ -485,6 +455,8 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
     let mut data_size: Option<u64> = None;
     let mut modified: Option<i64> = None;
     let mut is_reparse = false;
+    let is_rec0_ext = base_ref != 0 && (base_ref & REF_RECORD_MASK) == 0;
+    let mut mft_runs: Vec<(u64, Vec<DataRun>)> = Vec::new();
 
     while off < record.len() {
         let Some(attr_type) = u32_at(record, off) else {
@@ -551,10 +523,18 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
                     {
                         data_size = Some(u64::from(val_len));
                     }
-                } else if u64_at(attr, 0x10) == Some(0)
-                    && let Some(real_size) = u64_at(attr, 0x30)
-                {
-                    data_size = Some(real_size);
+                } else if let Some(start_vcn) = u64_at(attr, 0x10) {
+                    if start_vcn == 0 {
+                        if let Some(real_size) = u64_at(attr, 0x30) {
+                            data_size = Some(real_size);
+                        }
+                    } else if is_rec0_ext
+                        && let Some(runs_off) = u16_at(attr, 0x20).map(usize::from)
+                        && let Some(runs_slice) = attr.get(runs_off..)
+                        && let Some(runs) = decode_run_list(runs_slice)
+                    {
+                        mft_runs.push((start_vcn, runs));
+                    }
                 }
             }
             ATTR_REPARSE_POINT => {
@@ -572,6 +552,7 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
             size: data_size,
             modified,
             is_reparse,
+            mft_runs,
         }));
     }
 
@@ -766,6 +747,8 @@ fn read_exact_bytes<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<()> {
 struct StreamState {
     entries: Vec<MftEntry>,
     extensions: Vec<ExtensionRecord>,
+    rec0_seq: u16,
+    extents_by_vcn: BTreeMap<u64, Vec<DataRun>>,
     record_idx: usize,
     files: u64,
     dirs: u64,
@@ -798,7 +781,12 @@ impl StreamState {
                     *slot = entry;
                 }
             }
-            Some(ParsedRecord::Extension(ext)) => {
+            Some(ParsedRecord::Extension(mut ext)) => {
+                if ext.base_rec == 0 && ext.base_seq == self.rec0_seq {
+                    for (start_vcn, runs) in ext.mft_runs.drain(..) {
+                        self.extents_by_vcn.entry(start_vcn).or_insert(runs);
+                    }
+                }
                 if let Some(sz) = ext.size {
                     self.bytes = self.bytes.saturating_add(sz);
                 }
@@ -823,27 +811,29 @@ fn read_mft_from_reader<R: Read + Seek>(
     let mut boot_buf = [0u8; 4096];
     reader
         .seek(SeekFrom::Start(0))
-        .map_err(|_| MftError::Fallback)?;
-    read_exact_bytes(reader, &mut boot_buf).map_err(|_| MftError::Fallback)?;
-    let boot = BootSector::parse(&boot_buf).ok_or(MftError::Fallback)?;
+        .map_err(|_| MftError::Fallback("boot sector read failed"))?;
+    read_exact_bytes(reader, &mut boot_buf)
+        .map_err(|_| MftError::Fallback("boot sector read failed"))?;
+    let boot = BootSector::parse(&boot_buf).ok_or(MftError::Fallback("not NTFS"))?;
 
     let mft_offset = boot
         .mft_start_lcn
         .checked_mul(boot.cluster_size)
-        .ok_or(MftError::Fallback)?;
+        .ok_or(MftError::Fallback("mft offset overflow"))?;
     let rec0_read_len = boot.record_size.max(boot.bytes_per_sector as usize);
     let mut rec0_buf = vec![0u8; rec0_read_len];
     reader
         .seek(SeekFrom::Start(mft_offset))
-        .map_err(|_| MftError::Fallback)?;
-    read_exact_bytes(reader, &mut rec0_buf).map_err(|_| MftError::Fallback)?;
-    let layout =
-        parse_mft_layout(&mut rec0_buf[..boot.record_size], &boot).ok_or(MftError::Fallback)?;
+        .map_err(|_| MftError::Fallback("record 0 read failed"))?;
+    read_exact_bytes(reader, &mut rec0_buf)
+        .map_err(|_| MftError::Fallback("record 0 read failed"))?;
+    let layout = parse_mft_layout(&mut rec0_buf[..boot.record_size], &boot)
+        .ok_or(MftError::Fallback("record 0 layout"))?;
 
     let mut entries: Vec<MftEntry> = Vec::new();
     entries
         .try_reserve_exact(layout.total_records)
-        .map_err(|_| MftError::Fallback)?;
+        .map_err(|_| MftError::Fallback("mft entries allocation failed"))?;
     entries.resize_with(layout.total_records, MftEntry::default);
 
     let align = boot.cluster_size.max(u64::from(boot.bytes_per_sector));
@@ -852,21 +842,35 @@ fn read_mft_from_reader<R: Read + Seek>(
     } else {
         (TARGET_CHUNK_BYTES / align) * align
     };
-    let max_run_bytes = layout
-        .runs
-        .iter()
-        .filter(|r| r.lcn.is_some())
-        .filter_map(|r| r.clusters.checked_mul(boot.cluster_size))
-        .max()
-        .unwrap_or(align);
-    let buf_len =
-        usize::try_from(chunk_bytes.min(max_run_bytes.max(align))).map_err(|_| MftError::Fallback)?;
+    let est_mft_bytes = (layout.total_records as u64)
+        .saturating_mul(boot.record_size as u64)
+        .div_ceil(align)
+        .saturating_mul(align);
+    let cap_bytes = if layout.has_attr_list {
+        est_mft_bytes.max(align)
+    } else {
+        layout
+            .initial_runs
+            .iter()
+            .filter(|r| r.lcn.is_some())
+            .filter_map(|r| r.clusters.checked_mul(boot.cluster_size))
+            .max()
+            .unwrap_or(align)
+            .max(align)
+    };
+    let buf_len = usize::try_from(chunk_bytes.min(cap_bytes))
+        .map_err(|_| MftError::Fallback("mft chunk buffer size invalid"))?;
     let mut buf = vec![0u8; buf_len];
     let mut carry: Vec<u8> = Vec::new();
+
+    let mut extents_by_vcn = BTreeMap::new();
+    extents_by_vcn.insert(0u64, layout.initial_runs);
 
     let mut state = StreamState {
         entries,
         extensions: Vec::new(),
+        rec0_seq: layout.rec0_seq,
+        extents_by_vcn,
         record_idx: 0,
         files: 0,
         dirs: 0,
@@ -877,93 +881,108 @@ fn read_mft_from_reader<R: Read + Seek>(
     let mut last_ms = 0u64;
     let total_records_u64 = (layout.total_records as u64).max(1);
     let rec_size = boot.record_size;
+    let mut next_vcn = 0u64;
 
-    for run in &layout.runs {
-        if state.record_idx >= layout.total_records {
-            break;
-        }
-        let run_bytes = run
-            .clusters
-            .checked_mul(boot.cluster_size)
-            .ok_or(MftError::Fallback)?;
-
-        let Some(lcn) = run.lcn else {
-            // Sparse MFT run: advance record index across zero-filled bytes without reading disk.
-            let mut rem = run_bytes;
-            if !carry.is_empty() {
-                let need = (rec_size - carry.len()) as u64;
-                if rem < need {
-                    carry.resize(carry.len() + rem as usize, 0);
-                    continue;
-                }
-                carry.clear();
-                state.record_idx = (state.record_idx + 1).min(layout.total_records);
-                rem -= need;
-            }
-            let skip_recs = rem / (rec_size as u64);
-            let tail = (rem % (rec_size as u64)) as usize;
-            let skip_usize = usize::try_from(skip_recs).unwrap_or(layout.total_records);
-            state.record_idx = state.record_idx.saturating_add(skip_usize).min(layout.total_records);
-            if tail > 0 {
-                carry.resize(tail, 0);
-            }
-            continue;
+    while state.record_idx < layout.total_records {
+        let Some(runs) = state.extents_by_vcn.remove(&next_vcn) else {
+            return Err(MftError::Fallback("missing $MFT continuation"));
         };
 
-        let offset = lcn
-            .checked_mul(boot.cluster_size)
-            .ok_or(MftError::Fallback)?;
-        reader
-            .seek(SeekFrom::Start(offset))
-            .map_err(|_| MftError::Fallback)?;
-
-        let mut remaining = run_bytes;
-        while remaining > 0 && state.record_idx < layout.total_records {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(MftError::Cancelled);
+        for run in runs {
+            if state.record_idx >= layout.total_records {
+                break;
             }
-            let to_read =
-                usize::try_from(remaining.min(buf.len() as u64)).map_err(|_| MftError::Fallback)?;
-            let slice = &mut buf[..to_read];
-            read_exact_bytes(reader, slice).map_err(|_| MftError::Fallback)?;
-            remaining -= to_read as u64;
+            next_vcn = next_vcn
+                .checked_add(run.clusters)
+                .ok_or(MftError::Fallback("mft run overflow"))?;
+            let run_bytes = run
+                .clusters
+                .checked_mul(boot.cluster_size)
+                .ok_or(MftError::Fallback("mft run overflow"))?;
 
-            let mut cursor = 0usize;
-            if !carry.is_empty() {
-                let need = rec_size - carry.len();
-                if to_read < need {
-                    carry.extend_from_slice(slice);
-                    cursor = to_read;
-                } else {
-                    carry.extend_from_slice(&slice[..need]);
-                    state.ingest_record(&mut carry);
+            let Some(lcn) = run.lcn else {
+                // Sparse MFT run: advance record index across zero-filled bytes without reading disk.
+                let mut rem = run_bytes;
+                if !carry.is_empty() {
+                    let need = (rec_size - carry.len()) as u64;
+                    if rem < need {
+                        carry.resize(carry.len() + rem as usize, 0);
+                        continue;
+                    }
                     carry.clear();
-                    cursor = need;
+                    state.record_idx = (state.record_idx + 1).min(layout.total_records);
+                    rem -= need;
                 }
-            }
-
-            let rest = &mut slice[cursor..];
-            let full_len = (rest.len() / rec_size) * rec_size;
-            for rec in rest[..full_len].chunks_exact_mut(rec_size) {
-                if state.record_idx >= layout.total_records {
-                    break;
+                let skip_recs = rem / (rec_size as u64);
+                let tail = (rem % (rec_size as u64)) as usize;
+                let skip_usize = usize::try_from(skip_recs).unwrap_or(layout.total_records);
+                state.record_idx = state
+                    .record_idx
+                    .saturating_add(skip_usize)
+                    .min(layout.total_records);
+                if tail > 0 {
+                    carry.resize(tail, 0);
                 }
-                state.ingest_record(rec);
-            }
-            if full_len < rest.len() && state.record_idx < layout.total_records {
-                carry.extend_from_slice(&rest[full_len..]);
-            }
+                continue;
+            };
 
-            let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            if elapsed_ms.saturating_sub(last_ms) >= PROGRESS_INTERVAL_MS {
-                last_ms = elapsed_ms;
-                let pct = ((state.record_idx as u64).saturating_mul(100) / total_records_u64).min(100);
-                on_progress(&ScanProgress {
-                    files: state.files,
-                    dirs: state.dirs,
-                    bytes: state.bytes,
-                    current: format!("Reading NTFS file table ({pct} %)"),
-                });
+            let offset = lcn
+                .checked_mul(boot.cluster_size)
+                .ok_or(MftError::Fallback("mft run overflow"))?;
+            reader
+                .seek(SeekFrom::Start(offset))
+                .map_err(|_| MftError::Fallback("mft read failed"))?;
+
+            let mut remaining = run_bytes;
+            while remaining > 0 && state.record_idx < layout.total_records {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(MftError::Cancelled);
+                }
+                let to_read = usize::try_from(remaining.min(buf.len() as u64))
+                    .map_err(|_| MftError::Fallback("mft read failed"))?;
+                let slice = &mut buf[..to_read];
+                read_exact_bytes(reader, slice)
+                    .map_err(|_| MftError::Fallback("mft read failed"))?;
+                remaining -= to_read as u64;
+
+                let mut cursor = 0usize;
+                if !carry.is_empty() {
+                    let need = rec_size - carry.len();
+                    if to_read < need {
+                        carry.extend_from_slice(slice);
+                        cursor = to_read;
+                    } else {
+                        carry.extend_from_slice(&slice[..need]);
+                        state.ingest_record(&mut carry);
+                        carry.clear();
+                        cursor = need;
+                    }
+                }
+
+                let rest = &mut slice[cursor..];
+                let full_len = (rest.len() / rec_size) * rec_size;
+                for rec in rest[..full_len].chunks_exact_mut(rec_size) {
+                    if state.record_idx >= layout.total_records {
+                        break;
+                    }
+                    state.ingest_record(rec);
+                }
+                if full_len < rest.len() && state.record_idx < layout.total_records {
+                    carry.extend_from_slice(&rest[full_len..]);
+                }
+
+                let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                if elapsed_ms.saturating_sub(last_ms) >= PROGRESS_INTERVAL_MS {
+                    last_ms = elapsed_ms;
+                    let pct = ((state.record_idx as u64).saturating_mul(100) / total_records_u64)
+                        .min(100);
+                    on_progress(&ScanProgress {
+                        files: state.files,
+                        dirs: state.dirs,
+                        bytes: state.bytes,
+                        current: format!("Reading NTFS file table ({pct} %)"),
+                    });
+                }
             }
         }
     }
@@ -973,7 +992,8 @@ fn read_mft_from_reader<R: Read + Seek>(
     }
 
     merge_extensions(&mut state.entries, state.extensions);
-    build_tree(root_path, &mut state.entries).map_err(|_| MftError::Fallback)
+    build_tree(root_path, &mut state.entries)
+        .map_err(|_| MftError::Fallback("root record invalid"))
 }
 
 #[cfg(windows)]
@@ -998,7 +1018,7 @@ pub(crate) fn scan_volume(
     if cancel.load(Ordering::Relaxed) {
         return Err(MftError::Cancelled);
     }
-    let mut file = open_volume(drive).map_err(|_| MftError::Fallback)?;
+    let mut file = open_volume(drive).map_err(|_| MftError::Fallback("open volume failed"))?;
     read_mft_from_reader(&mut file, root.to_path_buf(), cancel, on_progress)
 }
 
@@ -1074,11 +1094,11 @@ mod tests {
         buf
     }
 
-    fn build_nonresident_data_attr(start_vcn: u64, real_size: u64, runs: &[u8]) -> Vec<u8> {
+    fn build_nonresident_attr(attr_type: u32, start_vcn: u64, real_size: u64, runs: &[u8]) -> Vec<u8> {
         let runs_off = 0x40usize;
         let total = (runs_off + runs.len()).div_ceil(8) * 8;
         let mut buf = vec![0u8; total];
-        put_u32(&mut buf, 0x00, ATTR_DATA);
+        put_u32(&mut buf, 0x00, attr_type);
         put_u32(&mut buf, 0x04, total as u32);
         buf[0x08] = 1; // non-resident
         buf[0x09] = 0; // unnamed
@@ -1087,6 +1107,10 @@ mod tests {
         put_u64(&mut buf, 0x30, real_size);
         buf[runs_off..runs_off + runs.len()].copy_from_slice(runs);
         buf
+    }
+
+    fn build_nonresident_data_attr(start_vcn: u64, real_size: u64, runs: &[u8]) -> Vec<u8> {
+        build_nonresident_attr(ATTR_DATA, start_vcn, real_size, runs)
     }
 
     fn build_mft_record(
@@ -1486,6 +1510,8 @@ mod tests {
         let mut state = StreamState {
             entries: Vec::new(),
             extensions: Vec::new(),
+            rec0_seq: 1,
+            extents_by_vcn: BTreeMap::new(),
             record_idx: 0,
             files: 0,
             dirs: 0,
@@ -1664,25 +1690,292 @@ mod tests {
             MftError::Cancelled
         );
 
-        // Record 0 with $ATTRIBUTE_LIST pointing $DATA to an extension record must fallback.
-        let mut attr_list_entry = vec![0u8; 32];
-        put_u32(&mut attr_list_entry, 0, ATTR_DATA);
-        put_u16(&mut attr_list_entry, 4, 32);
-        attr_list_entry[6] = 0; // unnamed
-        put_u64(&mut attr_list_entry, 16, make_ref(99, 1)); // extension record 99 != 0
-        let mut rec0_ext = build_mft_record(
+        // Record 0 with a resident or non-resident $ATTRIBUTE_LIST and partial VCN-0 runs is accepted.
+        let boot_parsed = BootSector::parse(&boot).expect("boot");
+        let mut rec0_res_al = build_mft_record(
             0,
             1,
             MFT_FLAG_IN_USE,
             0,
             1,
             &[
-                build_resident_attr(ATTR_ATTR_LIST, &attr_list_entry),
-                build_nonresident_data_attr(0, 8192, &[0x11, 0x02, 0x02, 0x00]),
+                build_resident_attr(ATTR_ATTR_LIST, &[0u8; 32]),
+                build_nonresident_data_attr(0, 32 * 1024, &[0x11, 0x02, 0x02, 0x00]),
             ],
         );
-        let boot_parsed = BootSector::parse(&boot).expect("boot");
-        assert!(parse_mft_layout(&mut rec0_ext, &boot_parsed).is_none());
+        let layout_res = parse_mft_layout(&mut rec0_res_al, &boot_parsed)
+            .expect("resident $ATTRIBUTE_LIST accepted");
+        assert!(layout_res.has_attr_list);
+        assert_eq!(layout_res.total_records, 32);
+
+        let mut rec0_nonres_al = build_mft_record(
+            0,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_nonresident_attr(ATTR_ATTR_LIST, 0, 4096, &[0x11, 0x01, 0x09, 0x00]),
+                build_nonresident_data_attr(0, 32 * 1024, &[0x11, 0x02, 0x02, 0x00]),
+            ],
+        );
+        let layout_nonres = parse_mft_layout(&mut rec0_nonres_al, &boot_parsed)
+            .expect("non-resident $ATTRIBUTE_LIST accepted");
+        assert!(layout_nonres.has_attr_list);
+        assert_eq!(layout_nonres.total_records, 32);
+
+        // Without $ATTRIBUTE_LIST, real_size exceeding VCN-0 runs must still be rejected.
+        let mut rec0_truncated = build_mft_record(
+            0,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[build_nonresident_data_attr(
+                0,
+                32 * 1024,
+                &[0x11, 0x02, 0x02, 0x00],
+            )],
+        );
+        assert!(parse_mft_layout(&mut rec0_truncated, &boot_parsed).is_none());
+    }
+
+    #[test]
+    fn test_fragmented_mft_with_extension_record_continuation() {
+        // Build a 24-cluster (96 KiB) NTFS volume image with a 3-extent fragmented $MFT:
+        // - Cluster 0: boot sector (512B/sec, 8 sec/cluster = 4096B cluster, MFT at LCN 2, 1024B records)
+        // - Extent 1 (VCN 0..5, LCN 2..7): records 0..20 (20 records)
+        //     - Record 0 (seq 1): non-resident $ATTRIBUTE_LIST + VCN-0 $DATA (real_size = 40 * 1024)
+        //     - Record 5 (seq 5): root dir "."
+        //     - Record 15: stale extension of record 0 (wrong seq 99) -> must be ignored
+        //     - Record 16: extension of record 0 (seq 1) supplying Extent 3 (VCN 8..10 at LCN 20, 2 clusters)
+        //                  placed BEFORE record 17 to exercise out-of-order VCN splicing
+        //     - Record 17: extension of record 0 (seq 1) supplying Extent 2 (VCN 5..8 at LCN 12, 3 clusters)
+        //     - Record 18: dir "folder" (seq 2) under root 5
+        //     - Record 19: file "in_ext1.txt" (100 bytes) under root 5
+        // - Extent 2 (VCN 5..8, LCN 12..15): records 20..32 (12 records)
+        //     - Record 20: file "ext2_first.bin" (2000 bytes) under root 5
+        //     - Record 25: file "ext2_nested.log" (3500 bytes) under "folder" (18, seq 2)
+        //     - Record 31: file "ext2_last.dat" (450 bytes) under root 5
+        // - Extent 3 (VCN 8..10, LCN 20..22): records 32..40 (8 records)
+        //     - Record 35: file "ext3_tail.txt" (700 bytes) under "folder" (18, seq 2)
+        let cluster_size = 4096usize;
+        let mft_lcn = 2u64;
+        let mut img = vec![0u8; 24 * cluster_size];
+
+        let boot = build_boot_sector(512, 8, mft_lcn, -10);
+        img[0..boot.len()].copy_from_slice(&boot);
+
+        let write_rec = |img: &mut [u8], lcn: usize, slot_in_ext: usize, rec: &[u8]| {
+            let off = lcn * cluster_size + slot_in_ext * 1024;
+            img[off..off + 1024].copy_from_slice(rec);
+        };
+
+        // Extent 1 at LCN 2 (5 clusters = records 0..20).
+        let total_mft_bytes = 40 * 1024u64;
+        write_rec(
+            &mut img,
+            2,
+            0,
+            &build_mft_record(
+                0,
+                1,
+                MFT_FLAG_IN_USE,
+                0,
+                1,
+                &[
+                    build_nonresident_attr(ATTR_ATTR_LIST, 0, 4096, &[0x11, 0x01, 0x09, 0x00]),
+                    build_file_name_attr(5, 5, 3, "$MFT"),
+                    build_nonresident_data_attr(0, total_mft_bytes, &[0x11, 0x05, 0x02, 0x00]),
+                ],
+            ),
+        );
+        write_rec(
+            &mut img,
+            2,
+            5,
+            &build_mft_record(
+                5,
+                5,
+                MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+                0,
+                1,
+                &[build_file_name_attr(5, 5, 3, ".")],
+            ),
+        );
+        write_rec(
+            &mut img,
+            2,
+            15,
+            &build_mft_record(
+                15,
+                1,
+                MFT_FLAG_IN_USE,
+                make_ref(0, 99), // stale seq != 1: must be ignored
+                1,
+                &[build_nonresident_data_attr(5, 0, &[0x11, 0x03, 0x01, 0x00])],
+            ),
+        );
+        write_rec(
+            &mut img,
+            2,
+            16,
+            &build_mft_record(
+                16,
+                1,
+                MFT_FLAG_IN_USE,
+                make_ref(0, 1),
+                1,
+                &[build_nonresident_data_attr(8, 0, &[0x11, 0x02, 0x14, 0x00])],
+            ),
+        );
+        write_rec(
+            &mut img,
+            2,
+            17,
+            &build_mft_record(
+                17,
+                1,
+                MFT_FLAG_IN_USE,
+                make_ref(0, 1),
+                1,
+                &[build_nonresident_data_attr(5, 0, &[0x11, 0x03, 0x0C, 0x00])],
+            ),
+        );
+        write_rec(
+            &mut img,
+            2,
+            18,
+            &build_mft_record(
+                18,
+                2,
+                MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+                0,
+                1,
+                &[build_file_name_attr(5, 5, 1, "folder")],
+            ),
+        );
+        write_rec(
+            &mut img,
+            2,
+            19,
+            &build_mft_record(
+                19,
+                1,
+                MFT_FLAG_IN_USE,
+                0,
+                1,
+                &[
+                    build_file_name_attr(5, 5, 1, "in_ext1.txt"),
+                    build_resident_attr(ATTR_DATA, &[1u8; 100]),
+                ],
+            ),
+        );
+
+        // Extent 2 at LCN 12 (3 clusters = records 20..32).
+        write_rec(
+            &mut img,
+            12,
+            0, // record 20
+            &build_mft_record(
+                20,
+                1,
+                MFT_FLAG_IN_USE,
+                0,
+                1,
+                &[
+                    build_file_name_attr(5, 5, 1, "ext2_first.bin"),
+                    build_nonresident_data_attr(0, 2000, &[0x11, 0x01, 0x10, 0x00]),
+                ],
+            ),
+        );
+        write_rec(
+            &mut img,
+            12,
+            5, // record 25
+            &build_mft_record(
+                25,
+                1,
+                MFT_FLAG_IN_USE,
+                0,
+                1,
+                &[
+                    build_file_name_attr(18, 2, 1, "ext2_nested.log"),
+                    build_nonresident_data_attr(0, 3500, &[0x11, 0x01, 0x11, 0x00]),
+                ],
+            ),
+        );
+        write_rec(
+            &mut img,
+            12,
+            11, // record 31
+            &build_mft_record(
+                31,
+                1,
+                MFT_FLAG_IN_USE,
+                0,
+                1,
+                &[
+                    build_file_name_attr(5, 5, 1, "ext2_last.dat"),
+                    build_nonresident_data_attr(0, 450, &[0x11, 0x01, 0x12, 0x00]),
+                ],
+            ),
+        );
+
+        // Extent 3 at LCN 20 (2 clusters = records 32..40).
+        write_rec(
+            &mut img,
+            20,
+            3, // record 35
+            &build_mft_record(
+                35,
+                1,
+                MFT_FLAG_IN_USE,
+                0,
+                1,
+                &[
+                    build_file_name_attr(18, 2, 1, "ext3_tail.txt"),
+                    build_nonresident_data_attr(0, 700, &[0x11, 0x01, 0x13, 0x00]),
+                ],
+            ),
+        );
+
+        let cancel = AtomicBool::new(false);
+        let mut cursor = Cursor::new(img.clone());
+        let tree = read_mft_from_reader(&mut cursor, PathBuf::from(r"C:\"), &cancel, &|_| {})
+            .expect("read fragmented MFT volume");
+        assert!(tree.used_mft());
+
+        let root = tree.view(tree.root()).expect("root");
+        // Files: $MFT (40960) + in_ext1.txt (100) + ext2_first.bin (2000) + ext2_nested.log (3500)
+        //        + ext2_last.dat (450) + ext3_tail.txt (700) = 6 files, 1 dir ("folder").
+        assert_eq!(root.files, 6);
+        assert_eq!(root.dirs, 1);
+        assert_eq!(root.size, total_mft_bytes + 100 + 2000 + 3500 + 450 + 700);
+
+        for (name, expected_size) in [
+            ("in_ext1.txt", 100u64),
+            ("ext2_first.bin", 2000),
+            ("ext2_nested.log", 3500),
+            ("ext2_last.dat", 450),
+            ("ext3_tail.txt", 700),
+        ] {
+            let hits = tree.search(tree.root(), name, 5);
+            assert_eq!(hits.len(), 1, "expected '{name}' in tree");
+            assert_eq!(hits[0].node.name, name);
+            assert_eq!(hits[0].node.size, expected_size);
+        }
+
+        // Removing continuation record 17 must fall back cleanly with "missing $MFT continuation".
+        let mut broken = img;
+        let rec17_off = 2 * cluster_size + 17 * 1024;
+        broken[rec17_off..rec17_off + 1024].fill(0);
+        let mut cursor_broken = Cursor::new(broken);
+        assert_eq!(
+            read_mft_from_reader(&mut cursor_broken, PathBuf::from(r"C:\"), &cancel, &|_| {})
+                .unwrap_err(),
+            MftError::Fallback("missing $MFT continuation")
+        );
     }
 
     #[cfg(windows)]
@@ -1696,7 +1989,7 @@ mod tests {
         assert!(open_volume('C').is_err());
         assert_eq!(
             scan_volume(Path::new(r"C:\"), 'C', &cancel, &|_| {}).unwrap_err(),
-            MftError::Fallback
+            MftError::Fallback("open volume failed")
         );
 
         // A temp subfolder is NOT a volume root, so scan() uses the walk (used_mft == false).
@@ -1732,8 +2025,14 @@ mod tests {
         let drive_root = PathBuf::from(format!(r"{drive}:\"));
 
         let cancel = AtomicBool::new(false);
-        let mft_tree =
-            crate::analyze::scan(&drive_root, &cancel, |_| {}).expect("MFT scan drive root");
+        let mft_tree = match scan_volume(&drive_root, drive, &cancel, &|_| {}) {
+            Ok(tree) => tree,
+            Err(MftError::Fallback(reason)) => {
+                println!("scan_volume fallback reason: {reason}");
+                panic!("expected MFT scan when run elevated, fell back: {reason}");
+            }
+            Err(MftError::Cancelled) => panic!("unexpected cancel"),
+        };
         assert!(mft_tree.used_mft(), "expected MFT scan when run elevated");
 
         let walk_tree = crate::analyze::scan(&temp_path, &cancel, |_| {}).expect("walk TEMP");

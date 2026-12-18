@@ -616,7 +616,7 @@ pub fn scan(
         match crate::mft::scan_volume(root, drive, cancel, &on_progress) {
             Ok(tree) => return Ok(tree),
             Err(crate::mft::MftError::Cancelled) => return Err(CANCELLED_ERR.into()),
-            Err(crate::mft::MftError::Fallback) => {}
+            Err(crate::mft::MftError::Fallback(_)) => {}
         }
     }
     let meta = fs::symlink_metadata(root)
