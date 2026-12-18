@@ -185,7 +185,7 @@ function ShellInner({
     >
       <nav className={styles.nav} aria-label="Main navigation">
         <div className={styles.navTop}>
-          <div className={styles.brand}>Cleanup</div>
+          <div className={styles.brand}>Cleania</div>
           <TabList
             vertical
             selectedValue={page}

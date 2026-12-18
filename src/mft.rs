@@ -2013,7 +2013,7 @@ mod tests {
 
         // A temp subfolder is NOT a volume root, so scan() uses the walk (used_mft == false).
         let sub =
-            std::env::temp_dir().join(format!("cleanup_mft_walk_check_{}", std::process::id()));
+            std::env::temp_dir().join(format!("cleania_mft_walk_check_{}", std::process::id()));
         std::fs::create_dir_all(&sub).expect("create temp subfolder");
         std::fs::write(sub.join("hello.txt"), b"hello").expect("write temp file");
 

@@ -1,6 +1,6 @@
 use crate::state::BusyGuard;
-use cleanup::engine::{self, CompactResult, DriveInfo, ItemEvent, ScanOptions, ScanReport};
-use cleanup::wsl;
+use cleania::engine::{self, CompactResult, DriveInfo, ItemEvent, ScanOptions, ScanReport};
+use cleania::wsl;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ fn app_data_dir() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir)
-        .join("cleanup")
+        .join("cleania")
 }
 
 fn settings_path_in(dir: &Path) -> PathBuf {
@@ -92,7 +92,7 @@ fn filter_clean_ids(report: &ScanReport, ids: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// Load saved cleaner settings from `%LOCALAPPDATA%\cleanup\settings.json`.
+/// Load saved cleaner settings from `%LOCALAPPDATA%\cleania\settings.json`.
 #[tauri::command]
 pub async fn cleaner_settings() -> Result<Settings, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -103,7 +103,7 @@ pub async fn cleaner_settings() -> Result<Settings, String> {
     .map_err(|e| format!("Task failed: {e}"))?
 }
 
-/// Persist cleaner settings to `%LOCALAPPDATA%\cleanup\settings.json`.
+/// Persist cleaner settings to `%LOCALAPPDATA%\cleania\settings.json`.
 #[tauri::command]
 pub async fn cleaner_save_settings(settings: Settings) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -217,7 +217,7 @@ pub async fn validate_target(raw: String, for_dev: bool) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cleanup::engine::{Group, Item};
+    use cleania::engine::{Group, Item};
 
     #[test]
     fn test_settings_defaults_and_round_trip() {
@@ -235,7 +235,7 @@ mod tests {
         assert!(partial.dev_caches);
         assert!(partial.docker);
 
-        let dir = env::temp_dir().join(format!("cleanup_app_settings_test_{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("cleania_app_settings_test_{}", std::process::id()));
         let path = settings_path_in(&dir);
         let saved = Settings {
             dev_roots: vec![r"C:\code".into()],

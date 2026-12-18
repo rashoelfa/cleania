@@ -29,7 +29,7 @@ fn create_start_menu_shortcut(target: &Path, work_dir: &Path) -> Result<(), Stri
         .join("Programs");
     fs::create_dir_all(&programs_dir)
         .map_err(|e| format!("mkdir {}: {e}", programs_dir.display()))?;
-    let lnk = programs_dir.join("Cleanup.lnk");
+    let lnk = programs_dir.join("Cleania.lnk");
     let lnk_esc = lnk.to_string_lossy().replace('\'', "''");
     let target_esc = target.to_string_lossy().replace('\'', "''");
     let work_esc = work_dir.to_string_lossy().replace('\'', "''");
@@ -58,17 +58,17 @@ pub fn run() -> Result<(), String> {
         .filter(|v| !v.is_empty())
         .ok_or("LOCALAPPDATA is not set")?;
 
-    let install_dir = PathBuf::from(local).join("Programs").join("cleanup");
+    let install_dir = PathBuf::from(local).join("Programs").join("cleania");
     fs::create_dir_all(&install_dir)
         .map_err(|e| format!("mkdir {}: {e}", install_dir.display()))?;
-    let dst = install_dir.join("cleanup.exe");
+    let dst = install_dir.join("cleania.exe");
 
     let src = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     copy_if_different(&src, &dst)?;
     println!("Installed {}", dst.display());
 
-    let gui_src = src.with_file_name("cleanup-gui.exe");
-    let gui_dst = install_dir.join("cleanup-gui.exe");
+    let gui_src = src.with_file_name("cleania-gui.exe");
+    let gui_dst = install_dir.join("cleania-gui.exe");
     if gui_src.is_file() {
         copy_if_different(&gui_src, &gui_dst)?;
         println!("Installed {}", gui_dst.display());
@@ -118,6 +118,6 @@ pub fn run() -> Result<(), String> {
         println!("{dir_str} already in user PATH");
     }
 
-    println!("open a new terminal, then run cleanup --help");
+    println!("open a new terminal, then run cleania --help");
     Ok(())
 }

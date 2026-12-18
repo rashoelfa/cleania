@@ -34,7 +34,7 @@ import { useAnalyzer, type ToastNotice } from "../../state/AnalyzerContext";
 import { Treemap } from "../../treemap/Treemap";
 import type { DriveView, NodeId, NodeView } from "../../types";
 
-const SPLITTER_KEY = "cleanup.treemapHeight";
+const SPLITTER_KEY = "cleania.treemapHeight";
 
 const useStyles = makeStyles({
   root: {

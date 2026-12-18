@@ -1,4 +1,4 @@
-use cleanup::{engine, util, wsl};
+use cleania::{engine, util, wsl};
 use serde::Serialize;
 use std::path::Path;
 use tauri::{AppHandle, State};
@@ -255,8 +255,8 @@ mod tests {
     #[test]
     fn test_relaunch_escape() {
         assert_eq!(
-            relaunch_ps_script(Path::new(r"C:\Users\O'Brien\cleanup-gui.exe")),
-            r"Start-Process -FilePath 'C:\Users\O''Brien\cleanup-gui.exe' -Verb RunAs"
+            relaunch_ps_script(Path::new(r"C:\Users\O'Brien\cleania-gui.exe")),
+            r"Start-Process -FilePath 'C:\Users\O''Brien\cleania-gui.exe' -Verb RunAs"
         );
     }
 

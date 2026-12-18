@@ -241,7 +241,7 @@ function buildMockTree(rootPath: string): InternalNode {
 
   // Projects (node_modules forests + Rust target dirs)
   const projects = addDir(me.id, "Projects");
-  const projectNames = ["cleanup", "web-dashboard", "design-system", "media-worker", "api-gateway"];
+  const projectNames = ["cleania", "web-dashboard", "design-system", "media-worker", "api-gateway"];
   const pkgNames = [
     "react", "typescript", "vite", "esbuild", "rollup", "fluentui", "tanstack-virtual",
     "vitest", "eslint", "prettier", "postcss", "lodash", "zod", "date-fns", "rxjs",
@@ -267,7 +267,7 @@ function buildMockTree(rootPath: string): InternalNode {
       }
     }
 
-    if (projName === "cleanup" || projName === "media-worker") {
+    if (projName === "cleania" || projName === "media-worker") {
       const target = addDir(pDir.id, "target");
       const debug = addDir(target.id, "debug");
       const deps = addDir(debug.id, "deps");

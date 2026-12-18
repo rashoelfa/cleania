@@ -1398,7 +1398,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
             let path =
-                std::env::temp_dir().join(format!("cleanup_analyze_{tag}_{pid}_{seq}_{nanos}"));
+                std::env::temp_dir().join(format!("cleania_analyze_{tag}_{pid}_{seq}_{nanos}"));
             fs::create_dir_all(&path).expect("create temp fixture dir");
             Self { path }
         }

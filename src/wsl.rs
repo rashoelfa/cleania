@@ -515,7 +515,7 @@ pub fn compact_all(
             .collect();
     }
 
-    let script_path = env::temp_dir().join(format!("cleanup_diskpart_{}.txt", std::process::id()));
+    let script_path = env::temp_dir().join(format!("cleania_diskpart_{}.txt", std::process::id()));
     vhdxs
         .into_iter()
         .map(|(d, before)| {

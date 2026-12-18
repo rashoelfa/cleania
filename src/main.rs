@@ -1,9 +1,9 @@
-use cleanup::engine::{
+use cleania::engine::{
     self, CompactEvent, CompactResult, Item, ItemEvent, ScanOptions, ScanReport,
 };
-use cleanup::install;
-use cleanup::util::fmt_size;
-use cleanup::{win, wsl};
+use cleania::install;
+use cleania::util::fmt_size;
+use cleania::{win, wsl};
 use std::collections::HashMap;
 use std::env;
 use std::process::ExitCode;
@@ -25,7 +25,7 @@ struct Args {
     help: bool,
 }
 
-const USAGE: &str = "Usage: cleanup.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
+const USAGE: &str = "Usage: cleania.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
 
 fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, String> {
     let mut parsed = Args::default();
@@ -524,7 +524,7 @@ fn print_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cleanup::util::{
+    use cleania::util::{
         ProtectedWin, Target, check_win, check_wsl, classify_target, precheck_win_raw,
     };
     use std::path::Path;
@@ -696,8 +696,8 @@ mod tests {
         assert_eq!(fmt_size(0), "0 B");
         assert_eq!(fmt_size(1536 * 1024), "1.5 MiB");
         assert!(wsl::is_wsl_path(Path::new(
-            r"\\wsl.localhost\Ubuntu\home\cleanup.exe"
+            r"\\wsl.localhost\Ubuntu\home\cleania.exe"
         )));
-        assert!(wsl::has_wsl_ancestor("cleanup.exe\nwsl.exe\n"));
+        assert!(wsl::has_wsl_ancestor("cleania.exe\nwsl.exe\n"));
     }
 }

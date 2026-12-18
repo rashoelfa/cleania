@@ -1,4 +1,4 @@
-"""Draws assets/cleanup.ico (and a 256px PNG preview): the app's drive meter on an ink tile.
+"""Draws assets/cleania.ico (and a 256px PNG preview): the app's drive meter on an ink tile.
 
 Run: python3 assets/make_icon.py   (needs Pillow)
 """
@@ -47,7 +47,7 @@ def draw(size: int) -> Image.Image:
 def main() -> None:
     out = Path(__file__).parent
     images = [draw(n) for n in SIZES]
-    images[-1].save(out / "cleanup.ico", sizes=[(n, n) for n in SIZES], append_images=images[:-1])
+    images[-1].save(out / "cleania.ico", sizes=[(n, n) for n in SIZES], append_images=images[:-1])
     images[-1].save(out / "icon-256.png")
 
 

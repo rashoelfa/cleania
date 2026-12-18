@@ -2,16 +2,16 @@
 members = ["src-tauri"]
 
 [package]
-name = "cleanup"
+name = "cleania"
 version = "0.1.0"
 edition = "2024"
 
 [lib]
-name = "cleanup"
+name = "cleania"
 path = "src/lib.rs"
 
 [[bin]]
-name = "cleanup"
+name = "cleania"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,9 +1,9 @@
 use crate::state::BusyGuard;
-use cleanup::analyze::{
+use cleania::analyze::{
     self, DupGroup, DupProgress, ExtStat, FileView, NodeId, NodeView, ScanProgress, Tree,
     TreemapNode,
 };
-use cleanup::{util, wsl};
+use cleania::{util, wsl};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -305,7 +305,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
             let dir = std::env::temp_dir().join(format!(
-                "cleanup_app_analyzer_{tag}_{}_{nanos}",
+                "cleania_app_analyzer_{tag}_{}_{nanos}",
                 std::process::id()
             ));
             fs::create_dir_all(&dir).unwrap();
