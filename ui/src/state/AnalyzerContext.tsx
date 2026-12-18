@@ -53,6 +53,8 @@ export interface AnalyzerContextValue {
   zoomPath: string;
   ancestors: NodeView[];
   scanning: boolean;
+  /** Increments on every Analyze scan start; the Cleaner page rescans when it changes. */
+  scanCount: number;
   scanProgress: ScanProgress | null;
   scanError: string | null;
   revision: number;
@@ -103,6 +105,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
   const [zoomId, setZoomId] = useState<NodeId | null>(null);
   const [ancestors, setAncestors] = useState<NodeView[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [scanCount, setScanCount] = useState(0);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
@@ -214,6 +217,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       if (!path) return;
       setSelectedDrivePath(path);
       setScanning(true);
+      setScanCount((n) => n + 1);
       setScanError(null);
       setScanProgress({ files: 0, dirs: 0, bytes: 0, current: path });
 
@@ -563,6 +567,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       zoomPath,
       ancestors,
       scanning,
+      scanCount,
       scanProgress,
       scanError,
       revision,
@@ -598,6 +603,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       zoomPath,
       ancestors,
       scanning,
+      scanCount,
       scanProgress,
       scanError,
       revision,

@@ -228,7 +228,7 @@ function ShellInner({
   onToast,
 }: ShellInnerProps) {
   const styles = useStyles();
-  const { pendingDelete, deleting, cancelDelete, confirmDelete } =
+  const { pendingDelete, deleting, cancelDelete, confirmDelete, scanCount } =
     useAnalyzer();
 
   const [page, setPage] = useState<NavPage>("analyze");
@@ -364,14 +364,14 @@ function ShellInner({
           />
         </div>
 
-        {cleanerVisited && (
+        {(cleanerVisited || scanCount > 0) && (
           <div
             className={mergeClasses(
               styles.pageSlot,
               page !== "cleaner" && styles.hidden
             )}
           >
-            <CleanerPage onAdminChanged={onRefreshAppInfo} />
+            <CleanerPage onAdminChanged={onRefreshAppInfo} scanToken={scanCount} />
           </div>
         )}
       </main>

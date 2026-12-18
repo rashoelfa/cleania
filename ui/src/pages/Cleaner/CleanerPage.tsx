@@ -417,9 +417,11 @@ function buildScanSentence(
 
 export interface CleanerPageProps {
   onAdminChanged: () => void;
+  /** Changes whenever Analyze starts a scan; the cleaner rescans alongside it. */
+  scanToken: number;
 }
 
-export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
+export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
   const styles = useStyles();
 
   const [settings, setSettings] = useState<Settings>({
@@ -448,6 +450,12 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
   const animRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef(false);
+  // The mount scan covers the token present at mount; only later tokens trigger rescans.
+  const lastScanTokenRef = useRef(scanToken);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const phaseRef = useRef<Phase>("idle");
+  phaseRef.current = phase;
 
   const showPickError = useCallback((reason: string) => {
     setPickError(reason);
@@ -535,12 +543,14 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
       } catch {
         // ignore save error; still scan
       }
-      await runScan(next);
+      // Option changes refresh existing results; before the first manual scan they only save.
+      if (report) await runScan(next);
     },
-    [runScan]
+    [runScan, report]
   );
 
-  // Load settings and auto-scan on first open
+  // Load settings on first mount. Opening the tab never scans; only the Scan button or an
+  // Analyze scan (scanToken > 0 when Analyze mounted this page) does.
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
@@ -548,7 +558,7 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
       try {
         const s = await ipc.cleanerSettings();
         setSettings(s);
-        await runScan(s);
+        if (lastScanTokenRef.current > 0) await runScan(s);
       } catch (err) {
         setStatusMessage({
           text: String(err),
@@ -557,6 +567,14 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
       }
     })();
   }, [runScan]);
+
+  useEffect(() => {
+    if (scanToken === lastScanTokenRef.current) return;
+    lastScanTokenRef.current = scanToken;
+    // Never interrupt a clean or compact; a scan already running covers this request.
+    if (phaseRef.current !== "idle") return;
+    void runScan(settingsRef.current);
+  }, [scanToken, runScan]);
 
   const isSelectable = useCallback(
     (item: Item): boolean => {
@@ -807,8 +825,10 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
           <Card appearance="outline" className={styles.meterCard}>
             <div className={styles.heroRow}>
               <div className={styles.heroReading} aria-live="polite">
-                {phase === "scanning" || !report ? (
+                {phase === "scanning" ? (
                   <Text className={styles.freeValue}>Measuring {letter}</Text>
+                ) : !report ? (
+                  <Text className={styles.freeValue}>Not scanned yet</Text>
                 ) : (
                   <>
                     <Text className={styles.freeValue}>
@@ -820,12 +840,12 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
               </div>
               <Button
                 size="small"
-                appearance="secondary"
+                appearance={report ? "secondary" : "primary"}
                 icon={<ArrowClockwise16Regular />}
                 disabled={busy}
                 onClick={() => void runScan(settings)}
               >
-                Scan again
+                {report ? "Scan again" : "Scan"}
               </Button>
             </div>
 
@@ -957,7 +977,11 @@ export function CleanerPage({ onAdminChanged }: CleanerPageProps) {
           </Card>
 
           {/* Groups sheet */}
-          {phase === "scanning" || !report ? (
+          {phase !== "scanning" && !report ? (
+            <div className={styles.scanStatus}>
+              Click Scan to find junk files you can clean.
+            </div>
+          ) : phase === "scanning" || !report ? (
             <div className={styles.scanStatus}>
               {buildScanSentence(settings, report)}
             </div>

@@ -1,118 +1,193 @@
+<div align="center">
+
+<img src="assets/icon-256.png" width="96" alt="Cleania logo">
+
 # Cleania
 
-Cleania is a Windows disk space analyzer and junk cleaner with WSL2 support. It includes a desktop app (`cleania-gui.exe`, built with Tauri v2, React, and Fluent UI in a Windows 11 Mica look that follows your light or dark theme) and a command-line tool (`cleania.exe`).
+**See what's filling your Windows drive, then clean it up safely.**
 
-## Download and install
+A fast disk space analyzer, duplicate finder and junk cleaner for Windows 10 and 11, with WSL2 support.
 
-Download the latest release from [GitHub Releases](https://github.com/rashoelfa/cleania/releases/latest):
+[![Latest release](https://img.shields.io/github/v/release/rashoelfa/cleania?label=release)](https://github.com/rashoelfa/cleania/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/rashoelfa/cleania/release.yml?branch=main&label=build)](https://github.com/rashoelfa/cleania/actions/workflows/release.yml)
+[![Downloads](https://img.shields.io/github/downloads/rashoelfa/cleania/total)](https://github.com/rashoelfa/cleania/releases)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
+![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB)
 
-| File | Use | Notes |
-| --- | --- | --- |
-| `Cleania_<version>_x64-setup.exe` | Desktop installer (recommended) | Per-user install, no admin required |
-| `Cleania_<version>_x64_en-US.msi` | MSI installer | Alternative Windows installer |
-| `cleania.exe` | Command-line tool | Run directly or install to PATH |
+[Download](#download) · [Features](#features) · [Safety](#safety) · [Command line](#command-line) · [Build from source](#build-from-source)
 
-Cleania requires WebView2, which is built into Windows 10 and 11. Builds are not code-signed, so Windows SmartScreen may prompt on first launch; choose **More info** and then **Run anyway**.
+<img src="docs/screenshots/analyze-dark.png" alt="Cleania Analyze view: folder tree, file types and treemap" width="860">
 
-To install the CLI to `%LOCALAPPDATA%\Programs\cleania`, add it to your user `PATH`, and create a **Cleania** Start Menu shortcut, run:
+</div>
 
-```powershell
-.\cleania.exe --install
-```
+## Features
 
-Settings are stored in `%LOCALAPPDATA%\cleania\settings.json`.
+- **Fast scanning:** As administrator on an NTFS drive, Cleania reads the Master File Table directly, like WizTree. A full `C:` scan with about 670,000 files took a few seconds on the author's machine. Without admin rights, it scans folders in parallel instead.
+- **Clear view of what uses space:** A folder tree sorted by size, a treemap colored by file type, a file types breakdown, a list of the largest files, and search.
+- **Delete from anywhere:** Tick any files or folders on the drive, not just preset junk locations, and move them to the Recycle Bin or delete them permanently.
+- **Duplicate finder:** Finds files with identical content using BLAKE3 hashes. One click selects every copy except the newest in each group.
+- **Junk cleaner:** Clears Windows temp files, crash dumps, update downloads, package caches, project build folders and Docker leftovers.
+- **WSL2 aware:** Cleans the apt cache, old logs and `/tmp` inside your distros, and compacts their `ext4.vhdx` disks so the freed space goes back to `C:`.
+- **Safe by default:** Deletions go to the Recycle Bin, and permanent delete asks you to confirm. Windows folders, Program Files, your user profile and drive roots can't be deleted.
+- **Native Windows look:** A Fluent 2 interface with a Mica background that follows your light or dark theme.
+- **Automatic updates:** The app checks for new versions at startup and installs them on restart.
 
-For full NTFS MFT scanning, admin-only cleaner items, and WSL2 disk compaction, click **Restart as administrator** in the app's left footer. Open the app from Windows rather than a WSL terminal when compacting WSL disks, because shutting down WSL closes any terminal running inside it.
+<table>
+  <tr>
+    <td><img src="docs/screenshots/analyze-light.png" alt="Analyze view in light theme"></td>
+    <td><img src="docs/screenshots/duplicates-dark.png" alt="Duplicates view"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Analyze</b> (light theme)</td>
+    <td align="center"><b>Duplicates</b></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/cleaner-light.png" alt="Cleaner view"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><b>Cleaner</b></td>
+  </tr>
+</table>
 
-## What it does
+## Download
+
+Get the latest version from **[GitHub Releases](https://github.com/rashoelfa/cleania/releases/latest)**.
+
+| File | What it is |
+| --- | --- |
+| `Cleania_<version>_x64-setup.exe` | **Recommended.** Installer for the desktop app. Installs for your user only and doesn't need admin rights |
+| `Cleania_<version>_x64_en-US.msi` | The same app as an MSI installer, for managed or scripted installs |
+| `cleania.exe` | Command-line cleaner, no install needed |
+
+Cleania needs WebView2, which comes with Windows 10 and 11.
+
+> [!NOTE]
+> The builds aren't code-signed yet, so Windows SmartScreen may warn you the first time you run Cleania. Choose **More info**, then **Run anyway**.
+
+## Using Cleania
 
 ### Analyze
 
-Scan any drive or folder to see what is using space:
+1. Pick a drive or choose a folder, then click **Scan**.
+2. Explore the folder tree, the treemap and the **File types** and **Largest files** panes. In the treemap, click a block to find it in the tree, double-click to zoom in, and use the breadcrumb to go back.
+3. Tick the items you want to remove, then choose **Move to Recycle Bin** or **Delete permanently**. You can also right-click any item to open it, show it in File Explorer or copy its path.
 
-- **Fast NTFS scan**: When run as administrator on a whole NTFS drive (such as `C:\`), Cleania reads the Master File Table directly like WizTree (a full `C:` scan of ~670k files took a few seconds on the author's machine). Without admin rights, or on other file systems, it walks folders in parallel. Hard-linked files count once, and symlinks or junctions are never followed.
-- **Views**: Folder tree sorted by size with percentage bars, file and folder counts, and modified time; a treemap colored by file type (click to locate in the tree, double-click to zoom, use the breadcrumb to go back); **File types** and **Largest files** panes; and search by name.
-- **Actions**: Right-click any item to **Open**, **Show in Explorer**, **Copy path**, **Move to Recycle Bin**, or **Delete permanently**. You can also tick any files or folders anywhere and delete them in one batch. Deletions go to the Recycle Bin by default; permanent delete is a separate confirmed action. Recycled items continue to use disk space until the Recycle Bin is emptied.
+Scanning in Analyze also runs a Cleaner scan, so junk results are ready when you open the Cleaner tab.
+
+> [!TIP]
+> For the fast NTFS scan, click **Restart as administrator** at the bottom left. You also need admin rights to clean system folders and compact WSL disks.
 
 ### Duplicates
 
-Find files with identical content under the scanned folder. Cleania groups files by size, then compares a BLAKE3 hash of the first 64 KiB, then verifies with a full BLAKE3 hash. You can filter by minimum file size, click **Select all but newest in each group**, and delete using the same Recycle Bin or permanent delete flow.
+Set a minimum file size and click **Find duplicates**. Cleania compares files by size first, then by a hash of the first 64 KB, and finally by a full hash, so it only lists files that are truly identical. Use **Select all but newest in each group** to keep one copy of each file.
 
 ### Cleaner
 
-Scan and clean common sources of clutter:
+The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start a scan in Analyze. Then choose what to clean:
 
-- **Windows**: User temp files (`%TEMP%`), system temp and Windows Update downloads (admin), crash dumps (`%LOCALAPPDATA%\CrashDumps`), and the Recycle Bin (off by default).
-- **WSL2**: `apt` cache, systemd journal logs older than 7 days, `/tmp` and `/var/tmp` files not accessed in 7 days, and `fstrim`.
-- **WSL2 disk compaction**: Shuts down WSL and compacts registered `ext4.vhdx` disks (admin, closes WSL windows) to return freed space to `C:`.
-- **Developer folders and caches**: Project build folders (`node_modules`, `target`, `.venv`, `.next`, and similar folders next to their project files) under root folders you add; package caches (npm, pip, Cargo, pnpm, uv, and WSL `~/.cache`); Docker (`docker system prune -af`, volumes kept); and custom paths.
+| Group | What it cleans |
+| --- | --- |
+| Windows | Your temp folder, crash dumps and the Recycle Bin (off by default). With admin rights, also system temp files and Windows Update downloads |
+| WSL2 | apt cache, system logs older than 7 days, `/tmp` and `/var/tmp` files unused for 7 days, then `fstrim` |
+| WSL2 disks | Shuts down WSL and compacts each `ext4.vhdx` so `C:` gets the space back (needs admin rights; closes open WSL windows) |
+| Developer | Build folders such as `node_modules`, `target`, `.venv` and `.next` under project folders you add, plus npm, pip, Cargo, pnpm and uv caches |
+| Docker | `docker system prune -af`. Your volumes are kept |
 
-### Safety
+Settings are saved to `%LOCALAPPDATA%\cleania\settings.json`.
 
-In the analyzer, Cleania refuses to delete drive roots, network share roots, the scanned folder itself, anything inside `C:\Windows` or Program Files, the user profile, `AppData`, `LocalAppData`, `ProgramData`, `C:\Users` (or any of their parent folders), and registered WSL disks. Links and junctions are checked by their target; deleting an allowed link removes only the link itself.
+> [!IMPORTANT]
+> Compacting WSL disks shuts down WSL. Start Cleania from Windows, not from a WSL terminal, or the terminal will close along with WSL.
 
-## Updates
+## Safety
 
-The desktop app checks for updates on startup and offers **Restart and update** when a new version is available. Every push to `main` triggers GitHub Actions to run tests, build the installers and CLI on `windows-latest`, and publish release `v0.1.<run number>` with signed updater metadata (`latest.json`).
+Cleania checks every delete before it happens:
+
+- **Protected locations:** Drive roots, network share roots, the scanned folder itself, `C:\Windows`, Program Files, `C:\Users`, your profile, `AppData`, `ProgramData` and registered WSL disks are refused. So are folders that contain any of them.
+- **Links:** Symbolic links and junctions are checked against where they point. Deleting one removes only the link, never its target.
+- **Locked files:** Files that are in use are skipped and counted, not forced.
+- **Recycle Bin first:** Permanent delete is a separate action that you have to confirm. Files in the Recycle Bin still take up disk space until you empty it.
 
 ## Command line
 
-Run from an elevated (Administrator) PowerShell on Windows (dry-run and `--install` work without admin):
+`cleania.exe` runs the same cleaner without the desktop app. It only measures by default. Pass `--apply` to delete anything.
 
 ```powershell
-# Dry-run (default: measures only, deletes nothing)
-.\cleania.exe
+.\cleania.exe                    # dry run: shows what would be freed
+.\cleania.exe --apply            # clean (run from an admin PowerShell)
+.\cleania.exe --json             # machine-readable report
+.\cleania.exe --install          # install to %LOCALAPPDATA%\Programs\cleania, add to PATH and the Start Menu
+```
 
-# Machine-readable JSON scan report
-.\cleania.exe --json
+<details>
+<summary>All options and safety rules</summary>
 
-# Install cleania.exe (and cleania-gui.exe if present) to %LOCALAPPDATA%\Programs\cleania,
-# add to user PATH, and create a Start Menu shortcut for Cleania
-.\cleania.exe --install
-
-# Full syntax
+```powershell
 .\cleania.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] `
   [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] `
   [--unregister <distro>]... [--install] [-h|--help]
 ```
 
-### Path formats (`--path`, `--dev`)
+**Path formats** for `--path` and `--dev`:
 
-- **Windows path**: `C:\...`, `D:\...` (`--path` deletes a file or `.bundle` directory itself, or the contents of a regular directory).
-- **WSL path**: `wsl:<distro>:/abs/path` or `\\wsl.localhost\<distro>\...` / `\\wsl$\<distro>\...` (runs natively inside the distro, never walking the 9P share).
+- Windows: `C:\...`. `--path` deletes a file or `.bundle` folder itself, or the contents of a regular folder.
+- WSL: `wsl:<distro>:/abs/path`, `\\wsl.localhost\<distro>\...` or `\\wsl$\<distro>\...`. These run inside the distro instead of over the network share.
 
-### Safety notes
+**Rules:**
 
-- **Dry-run by default**: Nothing is deleted and no side-effecting commands (`wsl --shutdown`, `diskpart`, `Clear-RecycleBin`, `apt-get clean`, `docker system prune`, `wsl --unregister`, etc.) run unless `--apply` is passed (`--install` is the only flag that writes without `--apply`).
-- **Dangerous target refusal**: Targets are resolved first (Windows `canonicalize`, WSL `readlink -f`), then checked. Refused: drive roots and `C:\X`; anything equal to or above `%USERPROFILE%`, `%APPDATA%`, `%LOCALAPPDATA%`, `%ProgramData%`, `C:\Users`, or a registered distro's folder; anything inside `%SystemRoot%` or Program Files; Linux `/`, top-level directories, anything inside `/mnt`, `/proc`, `/sys`, `/dev`, `/run`, `/usr`, `/etc`, `/bin`, `/sbin`, `/lib*`, `/boot`, `/snap`, `/var/lib`, and any home directory or its parents (`--dev` may scan inside a home); and registered distro `ext4.vhdx` files (use `--unregister`).
-- **`--dev` matches project artifacts only**: `node_modules` and `dist` next to a `package.json`, `target` next to a `Cargo.toml`, `.venv` or `venv` containing `pyvenv.cfg`, plus `.next`, `.turbo`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, and `.ruff_cache`. It never descends into dot-directories, `AppData`, or an unmatched `node_modules`, so installed tools (`~/.nvm`, `~/.vscode-server`, global npm) are left alone.
-- **Docker safety**: `--docker` runs `docker system prune -af` and never passes `--volumes`.
-- **No symlink or junction traversal**: Directory walks use `symlink_metadata` and skip symlinks, junctions, and Windows reparse points; deletions only remove the link itself.
-- **In-use Windows files**: Locked files are counted and skipped safely.
-- **WSL self-kill guard**: Running `--apply` from a `\\wsl...` path or under a `wsl.exe` or `wslhost.exe` parent process skips VHDX compaction because `wsl --shutdown` would terminate the parent WSL terminal; `--unregister` refuses the distro the executable runs from.
-- **Diskpart and non-ASCII paths**: `diskpart` scripts are written as plain bytes, so a non-ASCII `ext4.vhdx` path may fail compaction safely (any attached vdisk is detached before continuing).
-- **Execution order**: `--unregister`, then `--path`, then `--dev`, then `--dev-caches` (`pnpm store prune` last), then `--docker`, then core Windows and WSL, then VHDX compaction.
+- Without `--apply`, Cleania deletes nothing and runs no commands that change anything: no `wsl --shutdown`, `diskpart`, `Clear-RecycleBin`, `apt-get clean`, `docker system prune` or `wsl --unregister`. `--install` is the only flag that writes without `--apply`.
+- Each target is resolved first (`canonicalize` on Windows, `readlink -f` in WSL) and then checked against the protected-location rules in [Safety](#safety). The CLI also refuses Linux `/`, top-level folders, system folders (`/usr`, `/etc`, `/proc`, `/mnt`, `/var/lib`, and similar), and home folders or their parents.
+- `--dev` only matches real project build folders: `node_modules` and `dist` next to a `package.json`, `target` next to a `Cargo.toml`, `.venv` or `venv` containing `pyvenv.cfg`, and `.next`, `.turbo`, `__pycache__`, `.pytest_cache`, `.mypy_cache` and `.ruff_cache`. It skips dot-folders, `AppData` and global tool installs.
+- `--docker` never passes `--volumes`.
+- With `--apply`, VHDX compaction is skipped when Cleania runs from WSL, because `wsl --shutdown` would kill its own terminal. `--unregister` refuses the distro Cleania is running from.
+- Steps run in this order: `--unregister`, `--path`, `--dev`, `--dev-caches`, `--docker`, the Windows and WSL cleanup, then VHDX compaction.
+
+</details>
 
 ## Build from source
 
-Cross-compile from WSL or Linux for Windows:
-
-1. Build the React UI (`ui/`):
+Requirements: Rust (2024 edition), Node.js with pnpm, and either Windows or [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild) to cross-compile from Linux or WSL.
 
 ```sh
-pnpm --dir ui install && pnpm --dir ui build
-```
+# 1. Build the UI
+pnpm --dir ui install
+pnpm --dir ui build
 
-1. Cross-compile `cleania.exe` and `cleania-gui.exe`:
+# 2a. On Windows
+cargo build --release --workspace
 
-```sh
+# 2b. Or cross-compile from Linux/WSL
 cargo zigbuild --release --target x86_64-pc-windows-gnu --workspace
 ```
 
-Both binaries are written to `target/x86_64-pc-windows-gnu/release/cleania-gui.exe` and `target/x86_64-pc-windows-gnu/release/cleania.exe` (`.cargo/config.toml` and `tools/windres-zig` let `tauri-build` use `zig rc`). For frontend-only iteration outside Tauri, `pnpm --dir ui dev` serves the UI on `http://localhost:5173` with mock data.
+This builds `cleania-gui.exe` (desktop app) and `cleania.exe` (CLI). To work on the UI alone, run `pnpm --dir ui dev`. It serves the app with mock data at `http://localhost:5173`.
+
+Run the checks:
+
+```sh
+cargo test --workspace
+pnpm --dir ui typecheck
+```
+
+### Releases
+
+Every push to `main` runs [GitHub Actions](.github/workflows/release.yml). It runs the tests, builds the installers and CLI on `windows-latest`, and publishes release `v0.1.<run number>` with signed update metadata (`latest.json`). The desktop app uses that metadata to update itself.
+
+## Tech stack
+
+- **Engine:** Rust, with a raw NTFS MFT reader, a parallel folder scanner and BLAKE3 hashing
+- **Desktop app:** [Tauri v2](https://v2.tauri.app/) with the updater and process plugins
+- **UI:** React 19, [Fluent UI React v9](https://react.fluentui.dev/) (Fluent 2), TanStack Virtual and Vite
 
 ## Project layout
 
-- [`src/`](src/): Core engine, disk analyzer, and `cleania` CLI (crate `cleania`).
-- [`src-tauri/`](src-tauri/): Desktop host for `cleania-gui.exe` (crate `cleania-app`).
-- [`ui/`](ui/): React and Fluent UI frontend.
+```
+src/         Core engine, disk analyzer and the cleania CLI (crate cleania)
+src-tauri/   Desktop app host for cleania-gui.exe (crate cleania-app)
+ui/          React + Fluent UI frontend
+assets/      App icon
+docs/        Screenshots and a sample report
+```
+
+## Contributing
+
+Bug reports and pull requests are welcome. Please [open an issue](https://github.com/rashoelfa/cleania/issues) before starting a large change. Make sure `cargo test --workspace` and `pnpm --dir ui typecheck` pass before you submit.
