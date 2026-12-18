@@ -435,9 +435,13 @@ fn is_prefix<T: PartialEq>(prefix: &[T], full: &[T]) -> bool {
     full.len() >= prefix.len() && full[..prefix.len()] == *prefix
 }
 
-pub fn check_win(canon: &str, prot: &ProtectedWin) -> Result<(), String> {
+pub(crate) fn check_win_depth(
+    canon: &str,
+    prot: &ProtectedWin,
+    min_comps: usize,
+) -> Result<(), String> {
     let comps = win_components(canon);
-    if comps.len() < 3 {
+    if comps.len() < min_comps {
         return Err(format!("refusing drive root or top-level path: {canon}"));
     }
     if prot.reg_vhdxs.iter().any(|v| win_components(v) == comps) {
@@ -458,6 +462,10 @@ pub fn check_win(canon: &str, prot: &ProtectedWin) -> Result<(), String> {
         return Err(format!("refusing system/program directory: {canon}"));
     }
     Ok(())
+}
+
+pub fn check_win(canon: &str, prot: &ProtectedWin) -> Result<(), String> {
+    check_win_depth(canon, prot, 3)
 }
 
 pub fn check_wsl(resolved: &str, homes: &[String], is_dev: bool) -> Result<(), String> {
