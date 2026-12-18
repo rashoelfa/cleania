@@ -49,10 +49,11 @@ jobs:
       - name: Install UI dependencies
         run: pnpm --dir ui install --frozen-lockfile
 
-      - name: Typecheck and test UI
+      - name: Typecheck, test and build UI
         run: |
           pnpm --dir ui typecheck
           pnpm --dir ui test
+          pnpm --dir ui build
 
       - name: Test Rust workspace
         run: cargo test --workspace --locked
