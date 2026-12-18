@@ -1213,7 +1213,9 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
         let raw = path.to_string_lossy();
         let canon = util::canon_win(&raw)
             .ok_or_else(|| format!("does not exist or cannot access: {}", path.display()))?;
-        util::check_win_depth(&canon, prot, 2)
+        // UNC: \\server\share counts as 2 components; a share root is as dangerous as a drive root.
+        let min_comps = if canon.starts_with(r"\\") { 3 } else { 2 };
+        util::check_win_depth(&canon, prot, min_comps)
     }
 
     #[cfg(not(windows))]
@@ -1263,7 +1265,11 @@ pub fn delete_path(path: &Path, permanent: bool, prot: &util::ProtectedWin) -> R
     if permanent {
         let mut stats = util::CleanStats::default();
         if !util::delete_entry(path, &mut stats) {
-            return Err(format!("failed to delete {}", path.display()));
+            return Err(format!(
+                "could not delete {}: {} item(s) in use or access denied; the rest was deleted, scan again to refresh",
+                path.display(),
+                stats.skipped.max(1)
+            ));
         }
     } else {
         trash::delete(path)
