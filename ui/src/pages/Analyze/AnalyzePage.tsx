@@ -25,12 +25,15 @@ import {
   Text,
   Toolbar,
   ToolbarButton,
+  Tooltip,
   makeStyles,
   shorthands,
   tokens,
   typographyStyles,
 } from "@fluentui/react-components";
 import {
+  ArrowExport16Regular,
+  ArrowSync16Regular,
   FolderOpen20Regular,
   HardDrive20Regular,
   Info16Regular,
@@ -178,6 +181,18 @@ const useStyles = makeStyles({
     overflowX: "auto",
     whiteSpace: "nowrap",
   },
+  breadcrumbMeta: {
+    display: "flex",
+    alignItems: "center",
+    columnGap: tokens.spacingHorizontalS,
+    flexShrink: 0,
+  },
+  breadcrumbActions: {
+    display: "flex",
+    alignItems: "center",
+    columnGap: tokens.spacingHorizontalXXS,
+    flexShrink: 0,
+  },
   stats: {
     ...typographyStyles.caption1,
     color: tokens.colorNeutralForeground3,
@@ -201,6 +216,8 @@ const useStyles = makeStyles({
     flex: 1,
     minWidth: 0,
     minHeight: 0,
+    overflowX: "auto",
+    overflowY: "hidden",
   },
   splitter: {
     height: "5px",
@@ -343,6 +360,7 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
     zoomPath,
     ancestors,
     scanning,
+    exporting,
     scanProgress,
     revision,
     scanRevision,
@@ -350,6 +368,8 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
     selectionSummary,
     startScan,
     cancelScan,
+    rescanFolder,
+    exportCsv,
     zoomTo,
     clearSelection,
     registerFileViews,
@@ -743,12 +763,36 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
                 })}
               </Breadcrumb>
             </div>
-            <Text className={styles.stats}>
-              {formatBytes(zoomNode.allocated)} · {formatCount(zoomNode.files)}{" "}
-              files
-              {" · "}
-              {formatCount(zoomNode.dirs)} folders
-            </Text>
+            <div className={styles.breadcrumbMeta}>
+              <Text className={styles.stats}>
+                {formatBytes(zoomNode.allocated)} · {formatCount(zoomNode.files)}{" "}
+                files
+                {" · "}
+                {formatCount(zoomNode.dirs)} folders
+              </Text>
+              <div className={styles.breadcrumbActions}>
+                <Tooltip content="Rescan this folder" relationship="label">
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    icon={<ArrowSync16Regular />}
+                    aria-label="Rescan this folder"
+                    disabled={scanning}
+                    onClick={() => void rescanFolder(zoomId)}
+                  />
+                </Tooltip>
+                <Tooltip content="Export to CSV" relationship="label">
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    icon={<ArrowExport16Regular />}
+                    aria-label="Export to CSV"
+                    disabled={exporting || scanning}
+                    onClick={() => void exportCsv(zoomId)}
+                  />
+                </Tooltip>
+              </div>
+            </div>
           </div>
 
           <div className={styles.workspace}>
@@ -826,6 +870,10 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
         onReveal={(path) => void ipc.reveal(path)}
         onCopyPath={(path) => void handleCopyPath(path)}
         onZoom={(node) => void zoomTo(node.id)}
+        onRescan={(node) => void rescanFolder(node.id)}
+        onExport={(node) => void exportCsv(node.id)}
+        scanning={scanning}
+        exporting={exporting}
         onRecycle={(node) => void requestDelete([node.id], false)}
         onDeletePermanent={(node) => void requestDelete([node.id], true)}
       />

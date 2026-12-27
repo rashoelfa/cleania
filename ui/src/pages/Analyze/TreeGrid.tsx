@@ -65,7 +65,8 @@ const useStyles = makeStyles({
     display: "flex",
     flexDirection: "column",
     height: "100%",
-    minWidth: 0,
+    // Fits every column; the wrapper scrolls sideways when the window is narrower.
+    minWidth: "700px",
     minHeight: 0,
     backgroundColor: "transparent",
   },

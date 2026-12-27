@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import * as ipc from "../ipc";
-import { formatBytes, joinWinPath } from "../lib/format";
+import { formatBytes, formatCount, joinWinPath } from "../lib/format";
 import {
   computeSelectionSummary,
   hasCheckedAncestor,
@@ -71,8 +71,11 @@ export interface AnalyzerContextValue {
   isNodeChecked: (id: NodeId) => { checked: boolean; inherited: boolean };
   pendingDelete: PendingDelete | null;
   deleting: boolean;
+  exporting: boolean;
   startScan: (path: string) => Promise<void>;
   cancelScan: () => Promise<void>;
+  rescanFolder: (id: NodeId) => Promise<void>;
+  exportCsv: (id: NodeId) => Promise<void>;
   zoomTo: (id: NodeId) => Promise<void>;
   loadChildren: (id: NodeId, force?: boolean) => Promise<NodeView[]>;
   registerFileViews: (files: FileView[]) => void;
@@ -135,6 +138,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
     null
   );
   const [deleting, setDeleting] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const childrenCacheRef = useRef(childrenCache);
   childrenCacheRef.current = childrenCache;
@@ -144,6 +148,13 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
   parentByIdRef.current = parentById;
   const pathByIdRef = useRef(pathById);
   pathByIdRef.current = pathById;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const deletedNodesRef = useRef(deletedNodes);
+  deletedNodesRef.current = deletedNodes;
+  const exportingRef = useRef(false);
+  const ancestorsRef = useRef(ancestors);
+  ancestorsRef.current = ancestors;
 
   // Free space changes outside the app (and after our own deletes), so re-read it
   // on startup, on window focus, and after every scan or delete.
@@ -434,6 +445,78 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
     if (!deleting) setPendingDelete(null);
   }, [deleting]);
 
+  const refreshTree = useCallback(
+    async (
+      root: NodeView,
+      skipIds: ReadonlySet<NodeId> = new Set(),
+      options?: { pruneDead?: boolean; protectedIds?: ReadonlySet<NodeId> }
+    ) => {
+      setScanRoot(root);
+
+      // Re-fetch all currently cached parent folders and ancestors so sizes update up the chain
+      const cachedParentIds = Array.from(childrenCacheRef.current.keys()).filter(
+        (pid) => !skipIds.has(pid)
+      );
+
+      const nextChildren = new Map<NodeId, NodeView[]>();
+      const nextNodes = new Map<NodeId, NodeView>(nodesByIdRef.current);
+      nextNodes.set(root.id, root);
+      for (const did of skipIds) nextNodes.delete(did);
+
+      const deadIds = new Set<NodeId>(skipIds);
+
+      await Promise.all(
+        cachedParentIds.map(async (pid) => {
+          try {
+            if (options?.pruneDead && !options.protectedIds?.has(pid)) {
+              const chain = await ipc.analyzeAncestors(pid);
+              if (chain.length === 0) {
+                deadIds.add(pid);
+                nextNodes.delete(pid);
+                return;
+              }
+              for (const a of chain) nextNodes.set(a.id, a);
+            }
+            const list = await ipc.analyzeChildren(pid);
+            nextChildren.set(pid, list);
+            for (const c of list) nextNodes.set(c.id, c);
+          } catch {
+            // Folder itself may have been deleted
+          }
+        })
+      );
+
+      // Keep the zoomed folder, or its nearest parent that still exists. Read through a ref:
+      // the user can zoom elsewhere while a rescan runs.
+      let zoomChain: NodeView[] = [root];
+      for (const { id } of ancestorsRef.current.slice().reverse()) {
+        if (deadIds.has(id)) continue;
+        const chain = await ipc.analyzeAncestors(id).catch(() => []);
+        if (chain.length > 0) {
+          zoomChain = chain;
+          break;
+        }
+      }
+      for (const a of zoomChain) nextNodes.set(a.id, a);
+      setAncestors(zoomChain);
+      setZoomId(zoomChain[zoomChain.length - 1].id);
+
+      setChildrenCache(nextChildren);
+      setNodesById(nextNodes);
+      // A rescan brings new ids; ticking a folder must cover the new items inside it.
+      setParentById((prev) => {
+        const next = new Map(prev);
+        for (const [pid, list] of nextChildren) {
+          for (const c of list) next.set(c.id, pid);
+        }
+        return next;
+      });
+      setRevision((r) => r + 1);
+      return { deadIds };
+    },
+    []
+  );
+
   const confirmDelete = useCallback(async (): Promise<DeleteReport | null> => {
     if (!pendingDelete || deleting) return null;
     setDeleting(true);
@@ -480,52 +563,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
         return next;
       });
 
-      // Update root
-      setScanRoot(report.root);
-
-      // Re-fetch all currently cached parent folders and ancestors so sizes update up the chain
-      const cachedParentIds = Array.from(childrenCacheRef.current.keys()).filter(
-        (pid) => !deletedIds.has(pid)
-      );
-
-      const nextChildren = new Map<NodeId, NodeView[]>();
-      const nextNodes = new Map<NodeId, NodeView>(nodesByIdRef.current);
-      nextNodes.set(report.root.id, report.root);
-      for (const did of deletedIds) nextNodes.delete(did);
-
-      await Promise.all(
-        cachedParentIds.map(async (pid) => {
-          try {
-            const list = await ipc.analyzeChildren(pid);
-            nextChildren.set(pid, list);
-            for (const c of list) nextNodes.set(c.id, c);
-          } catch {
-            // Folder itself may have been deleted
-          }
-        })
-      );
-
-      // Refresh ancestors for current zoomId (fall back to root if zoomed folder was deleted)
-      const targetZoom =
-        zoomId !== null && !deletedIds.has(zoomId) ? zoomId : report.root.id;
-      try {
-        const chain = await ipc.analyzeAncestors(targetZoom);
-        if (chain.length > 0) {
-          for (const a of chain) nextNodes.set(a.id, a);
-          setAncestors(chain);
-          setZoomId(chain[chain.length - 1].id);
-        } else {
-          setAncestors([report.root]);
-          setZoomId(report.root.id);
-        }
-      } catch {
-        setAncestors([report.root]);
-        setZoomId(report.root.id);
-      }
-
-      setChildrenCache(nextChildren);
-      setNodesById(nextNodes);
-      setRevision((r) => r + 1);
+      await refreshTree(report.root, deletedIds);
 
       if (succeeded > 0) {
         const noun = succeeded === 1 ? "item" : "items";
@@ -559,7 +597,146 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       setDeleting(false);
       refreshDrives();
     }
-  }, [pendingDelete, deleting, zoomId, onToast, refreshDrives]);
+  }, [pendingDelete, deleting, refreshTree, onToast, refreshDrives]);
+
+  const rescanFolder = useCallback(
+    async (id: NodeId) => {
+      if (scanning) return;
+      if (scanRoot && id === scanRoot.id) {
+        await startScan(pathByIdRef.current.get(id) ?? scanRoot.name);
+        return;
+      }
+
+      const targetName =
+        nodesByIdRef.current.get(id)?.name ??
+        pathByIdRef.current.get(id) ??
+        String(id);
+      setScanning(true);
+      setScanProgress({
+        files: 0,
+        dirs: 0,
+        bytes: 0,
+        current: pathByIdRef.current.get(id) ?? targetName,
+      });
+
+      try {
+        const report = await ipc.analyzeRescan(id, (p) => {
+          setScanProgress(p);
+        });
+
+        const protectedIds = new Set<NodeId>();
+        if (!report.removed) {
+          protectedIds.add(id);
+          const chain = await ipc.analyzeAncestors(id).catch(() => []);
+          for (const a of chain) protectedIds.add(a.id);
+        }
+
+        const skipIds = report.removed ? new Set<NodeId>([id]) : new Set<NodeId>();
+        const { deadIds } = await refreshTree(report.root, skipIds, {
+          pruneDead: true,
+          protectedIds,
+        });
+
+        const selectedEntries = Array.from(selectionRef.current.keys());
+        if (selectedEntries.length > 0) {
+          const checked = await Promise.all(
+            selectedEntries.map(async (selId) => {
+              const chain = await ipc.analyzeAncestors(selId).catch(() => []);
+              return [selId, chain.at(-1) ?? null] as const;
+            })
+          );
+          setSelection((prev) => {
+            const next = new Map(prev);
+            for (const [selId, fresh] of checked) {
+              if (!fresh) next.delete(selId);
+              else next.set(selId, fresh);
+            }
+            return next;
+          });
+        }
+
+        const deletedEntries = Array.from(deletedNodesRef.current.entries());
+        if (deletedEntries.length > 0) {
+          const parentIdsToCheck = new Set<NodeId>();
+          for (const [, entry] of deletedEntries) {
+            const pid = entry.parentId;
+            if (
+              pid !== null &&
+              pid !== id &&
+              !deadIds.has(pid) &&
+              !protectedIds.has(pid)
+            ) {
+              parentIdsToCheck.add(pid);
+            }
+          }
+          await Promise.all(
+            Array.from(parentIdsToCheck).map(async (pid) => {
+              const chain = await ipc.analyzeAncestors(pid).catch(() => []);
+              if (chain.length === 0) deadIds.add(pid);
+            })
+          );
+          setDeletedNodes((prev) => {
+            let changed = false;
+            const next = new Map(prev);
+            for (const [did, entry] of prev.entries()) {
+              if (
+                did === id ||
+                entry.parentId === id ||
+                (entry.parentId !== null && deadIds.has(entry.parentId))
+              ) {
+                next.delete(did);
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+
+        setScanRevision((r) => r + 1);
+        onToast({
+          intent: "info",
+          title: report.removed
+            ? `${targetName} no longer exists, so it was removed from the results.`
+            : `Rescanned ${targetName}.`,
+        });
+      } catch (err) {
+        const msg = typeof err === "string" ? err : String(err);
+        if (!msg.toLowerCase().includes("cancel")) {
+          onToast({ intent: "error", title: "Rescan failed", body: msg });
+        }
+      } finally {
+        setScanning(false);
+        setScanProgress(null);
+        refreshDrives();
+      }
+    },
+    [scanning, scanRoot, startScan, refreshTree, onToast, refreshDrives]
+  );
+
+  const exportCsv = useCallback(
+    async (id: NodeId) => {
+      if (exportingRef.current) return;
+      exportingRef.current = true;
+      setExporting(true);
+      try {
+        const res = await ipc.analyzeExport(id);
+        if (res) {
+          onToast({
+            intent: "success",
+            title: `Exported ${formatCount(res.rows)} rows`,
+            body: res.path,
+          });
+        }
+      } catch (err) {
+        const msg = typeof err === "string" ? err : String(err);
+        onToast({ intent: "error", title: "Export failed", body: msg });
+      } finally {
+        exportingRef.current = false;
+        setExporting(false);
+      }
+    },
+    [onToast]
+  );
 
   const zoomNode = useMemo(() => {
     if (zoomId === null) return null;
@@ -601,8 +778,11 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       isNodeChecked,
       pendingDelete,
       deleting,
+      exporting,
       startScan,
       cancelScan,
+      rescanFolder,
+      exportCsv,
       zoomTo,
       loadChildren,
       registerFileViews,
@@ -637,8 +817,11 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       isNodeChecked,
       pendingDelete,
       deleting,
+      exporting,
       startScan,
       cancelScan,
+      rescanFolder,
+      exportCsv,
       zoomTo,
       loadChildren,
       registerFileViews,

@@ -4,11 +4,13 @@ use cleania::analyze::{
 };
 use cleania::{util, wsl};
 use serde::Serialize;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 /// Shared state for the in-memory disk analyzer.
 #[derive(Default)]
@@ -34,6 +36,22 @@ pub struct DeleteResult {
 pub struct DeleteReport {
     pub results: Vec<DeleteResult>,
     pub root: NodeView,
+}
+
+/// Outcome of rescanning one folder inside the active tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RescanReport {
+    pub root: NodeView,
+    pub removed: bool,
+}
+
+/// Outcome of exporting a scanned folder to CSV.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportReport {
+    pub path: String,
+    pub rows: u64,
 }
 
 async fn with_tree<T: Send + 'static>(
@@ -261,6 +279,204 @@ pub async fn analyze_delete(
     .map_err(|e| format!("Task failed: {e}"))?
 }
 
+pub(crate) fn apply_rescan(
+    tree: &mut Tree,
+    id: NodeId,
+    path: &Path,
+    scan_res: Result<Tree, String>,
+) -> Result<RescanReport, String> {
+    if id == 0 {
+        return Err("Scan the whole folder again instead.".to_string());
+    }
+    if tree.view(id).is_none() {
+        return Err("Item no longer exists.".to_string());
+    }
+    match scan_res {
+        Ok(sub) => {
+            if !tree.graft(id, sub) {
+                return Err("Could not update the scan tree.".to_string());
+            }
+            let root = tree
+                .view(tree.root())
+                .ok_or_else(|| "Scanned tree has no root node.".to_string())?;
+            Ok(RescanReport {
+                root,
+                removed: false,
+            })
+        }
+        Err(err) => {
+            if err == "scan cancelled" {
+                return Err(err);
+            }
+            let is_gone = std::fs::symlink_metadata(path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if is_gone && path.parent().is_some_and(Path::exists) {
+                tree.remove(id);
+                let root = tree
+                    .view(tree.root())
+                    .ok_or_else(|| "Scanned tree has no root node.".to_string())?;
+                return Ok(RescanReport {
+                    root,
+                    removed: true,
+                });
+            }
+            Err(err)
+        }
+    }
+}
+
+/// The walk reports a folder it can't open as empty; a rescan must not replace known contents with that.
+fn check_readable(path: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        std::fs::read_dir(path).map_err(|e| format!("Can't open {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Rescan a single folder inside the active tree without holding the lock during the disk scan.
+#[tauri::command]
+pub async fn analyze_rescan(
+    id: NodeId,
+    on_progress: Channel<ScanProgress>,
+    state: State<'_, AnalyzerState>,
+) -> Result<RescanReport, String> {
+    if id == 0 {
+        return Err("Scan the whole folder again instead.".to_string());
+    }
+    let guard = BusyGuard::try_acquire(&state.busy)?;
+    state.cancel.store(false, Ordering::Relaxed);
+    let tree_lock = Arc::clone(&state.tree);
+    let cancel = Arc::clone(&state.cancel);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let path = {
+            let lock = tree_lock
+                .read()
+                .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
+            let tree = lock
+                .as_ref()
+                .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
+            tree.path(id)
+                .ok_or_else(|| "Item no longer exists.".to_string())?
+        };
+        let scan_res = check_readable(&path).and_then(|()| {
+            analyze::scan(&path, &cancel, |p| {
+                let _ = on_progress.send(p.clone());
+            })
+        });
+        let mut lock = tree_lock
+            .write()
+            .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
+        let tree = lock
+            .as_mut()
+            .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
+        apply_rescan(tree, id, &path, scan_res)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
+fn default_csv_name(node_name: &str) -> String {
+    let cleaned: String = node_name
+        .chars()
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "scan.csv".to_string()
+    } else {
+        format!("{cleaned}.csv")
+    }
+}
+
+pub(crate) fn save_csv_atomic(
+    tree: &Tree,
+    id: NodeId,
+    target: &Path,
+    tz_offset_min: i32,
+) -> Result<ExportReport, String> {
+    let mut part_os = target.as_os_str().to_os_string();
+    part_os.push(format!(".cleania-{}.part", std::process::id()));
+    let part = PathBuf::from(part_os);
+
+    let result: std::io::Result<u64> = (|| {
+        let file = std::fs::File::create(&part)?;
+        let mut writer = std::io::BufWriter::new(file);
+        let rows = tree.write_csv(id, &mut writer, tz_offset_min)?;
+        writer.flush()?;
+        drop(writer);
+        std::fs::rename(&part, target)?;
+        Ok(rows)
+    })();
+
+    match result {
+        Ok(rows) => Ok(ExportReport {
+            path: target.to_string_lossy().into_owned(),
+            rows,
+        }),
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(format!("Could not save {}: {e}", target.display()))
+        }
+    }
+}
+
+/// Prompt for a CSV path and export `id` and its subtree atomically via a sibling temporary file.
+#[tauri::command]
+pub async fn analyze_export(
+    id: NodeId,
+    tz_offset_min: i32,
+    window: WebviewWindow,
+    state: State<'_, AnalyzerState>,
+) -> Result<Option<ExportReport>, String> {
+    let tree_lock = Arc::clone(&state.tree);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (default_name, folder) = {
+            let lock = tree_lock
+                .read()
+                .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
+            let tree = lock
+                .as_ref()
+                .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
+            let view = tree
+                .view(id)
+                .ok_or_else(|| "Item no longer exists.".to_string())?;
+            (default_csv_name(&view.name), tree.path(id))
+        };
+
+        let Some(fp) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("CSV", &["csv"])
+            .set_file_name(&default_name)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let target = fp.into_path().map_err(|e| format!("Invalid path: {e}"))?;
+
+        let lock = tree_lock
+            .read()
+            .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
+        let tree = lock
+            .as_ref()
+            .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
+        // A new scan reuses ids from 0: never save another folder under this name.
+        if tree.path(id) != folder {
+            return Err(
+                "The scan changed while you were choosing a file. Export again.".to_string(),
+            );
+        }
+        save_csv_atomic(tree, id, &target, tz_offset_min).map(Some)
+    })
+    .await
+    .map_err(|e| format!("Task failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +576,67 @@ mod tests {
         assert_eq!(report.results.len(), 1);
         assert!(report.results[0].error.is_some());
         assert!(tree.view(prot_node_id).is_some());
+    }
+
+    #[test]
+    fn test_rescan_vanished_folder_parent_present_and_missing() {
+        let dir = TempDirGuard::new("rescan_gone");
+        let sub = dir.0.join("parent/child");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("a.txt"), b"hello").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
+        let parent_id = tree.children(tree.root())[0].id;
+        let child_id = tree.children(parent_id)[0].id;
+
+        // Remove only the child folder; parent still exists -> removed = true.
+        fs::remove_dir_all(&sub).unwrap();
+        let scan_err = analyze::scan(&sub, &cancel, |_| {});
+        let report = apply_rescan(&mut tree, child_id, &sub, scan_err).unwrap();
+        assert!(report.removed);
+        assert!(tree.view(child_id).is_none());
+
+        // Build a fresh tree to test parent missing (drive unplugged).
+        let dir2 = TempDirGuard::new("rescan_unplugged");
+        let sub2 = dir2.0.join("parent/child");
+        fs::create_dir_all(&sub2).unwrap();
+        fs::write(sub2.join("b.txt"), b"world").unwrap();
+        let mut tree2 = analyze::scan(&dir2.0, &cancel, |_| {}).unwrap();
+        let parent2_id = tree2.children(tree2.root())[0].id;
+        let child2_id = tree2.children(parent2_id)[0].id;
+
+        fs::remove_dir_all(dir2.0.join("parent")).unwrap();
+        let scan_err2 = analyze::scan(&sub2, &cancel, |_| {});
+        assert!(apply_rescan(&mut tree2, child2_id, &sub2, scan_err2).is_err());
+        assert!(tree2.view(child2_id).is_some());
+    }
+
+    #[test]
+    fn test_default_csv_name_sanitizes() {
+        assert_eq!(default_csv_name(r"C:\"), "C.csv");
+        assert_eq!(default_csv_name("<>:\"/\\|?*\x00"), "scan.csv");
+        assert_eq!(default_csv_name("my:folder*1"), "myfolder1.csv");
+    }
+
+    #[test]
+    fn test_save_csv_atomic_failure_keeps_existing_file() {
+        let dir = TempDirGuard::new("export_fail");
+        let target_dir = dir.0.join("already_a_dir");
+        fs::create_dir_all(&target_dir).unwrap();
+        let marker = target_dir.join("keep.txt");
+        fs::write(&marker, b"safe").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
+
+        // Renaming a file over an existing directory fails on both Windows and Linux.
+        let err = save_csv_atomic(&tree, tree.root(), &target_dir, 0).unwrap_err();
+        assert!(err.starts_with(&format!("Could not save {}", target_dir.display())));
+        assert!(marker.exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"safe");
+
+        // The temporary file is gone too.
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 }

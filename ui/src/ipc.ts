@@ -7,11 +7,13 @@ import type {
   CompactResponse,
   DeleteReport,
   DriveView,
+  ExportReport,
   ExtStat,
   FileView,
   ItemEvent,
   NodeId,
   NodeView,
+  RescanReport,
   ScanOptions,
   ScanProgress,
   ScanReport,
@@ -154,6 +156,26 @@ export async function analyzeDelete(
     return (await getMock()).analyze_delete({ ids, permanent });
   }
   return invoke<DeleteReport>("analyze_delete", { ids, permanent });
+}
+
+export async function analyzeRescan(
+  id: NodeId,
+  onProgress: (p: ScanProgress) => void
+): Promise<RescanReport> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_rescan({ id, onProgress });
+  }
+  const channel = new Channel<ScanProgress>();
+  channel.onmessage = onProgress;
+  return invoke<RescanReport>("analyze_rescan", { id, onProgress: channel });
+}
+
+export async function analyzeExport(id: NodeId): Promise<ExportReport | null> {
+  const tzOffsetMin = new Date().getTimezoneOffset();
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_export({ id, tzOffsetMin });
+  }
+  return invoke<ExportReport | null>("analyze_export", { id, tzOffsetMin });
 }
 
 export async function cleanerSettings(): Promise<Settings> {

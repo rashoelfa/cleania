@@ -52,6 +52,16 @@ export interface DeleteReport {
   root: NodeView;
 }
 
+export interface RescanReport {
+  root: NodeView;
+  removed: boolean;
+}
+
+export interface ExportReport {
+  path: string;
+  rows: number;
+}
+
 export interface DriveView {
   path: string; // e.g. "C:\\"
   label: string;

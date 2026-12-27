@@ -72,6 +72,8 @@ Scanning in Analyze also runs a Cleaner scan, so junk results are ready when you
 > [!TIP]
 > For the fast NTFS scan, click **Restart as administrator** at the bottom left. You also need admin rights to clean system folders and compact WSL disks.
 
+To update one folder without scanning the whole drive again, right-click it and choose **Rescan folder**. To save the results as a spreadsheet, choose **Export to CSV…**, which lists every file and folder inside it. Both are also next to the folder path, for the folder you're viewing.
+
 ### Search
 
 Search looks inside the folder you're viewing. Separate terms with spaces to match all of them.

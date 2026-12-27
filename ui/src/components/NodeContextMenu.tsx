@@ -9,6 +9,8 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import {
+  ArrowExport16Regular,
+  ArrowSync16Regular,
   Copy16Regular,
   Delete16Regular,
   FolderOpen16Regular,
@@ -40,6 +42,10 @@ export interface NodeContextMenuProps {
   onReveal: (path: string) => void;
   onCopyPath: (path: string) => void;
   onZoom?: (node: NodeView) => void;
+  onRescan?: (node: NodeView) => void;
+  onExport?: (node: NodeView) => void;
+  scanning?: boolean;
+  exporting?: boolean;
   onRecycle: (node: NodeView) => void;
   onDeletePermanent: (node: NodeView) => void;
 }
@@ -51,6 +57,10 @@ export function NodeContextMenu({
   onReveal,
   onCopyPath,
   onZoom,
+  onRescan,
+  onExport,
+  scanning = false,
+  exporting = false,
   onRecycle,
   onDeletePermanent,
 }: NodeContextMenuProps) {
@@ -111,6 +121,30 @@ export function NodeContextMenu({
               }}
             >
               Zoom treemap here
+            </MenuItem>
+          )}
+          {state.node.isDir && onRescan && (
+            <MenuItem
+              icon={<ArrowSync16Regular />}
+              disabled={scanning}
+              onClick={() => {
+                onRescan(state.node);
+                onClose();
+              }}
+            >
+              Rescan folder
+            </MenuItem>
+          )}
+          {state.node.isDir && onExport && (
+            <MenuItem
+              icon={<ArrowExport16Regular />}
+              disabled={exporting || scanning}
+              onClick={() => {
+                onExport(state.node);
+                onClose();
+              }}
+            >
+              Export to CSV…
             </MenuItem>
           )}
           <MenuDivider />

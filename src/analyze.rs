@@ -602,6 +602,52 @@ fn scan_dir(
     Ok(entries.into_boxed_slice())
 }
 
+/// Recompute a directory node's totals, newest mtime, and cloud flag from its live direct children.
+fn aggregate_dir(nodes: &mut [Node], idx: usize) {
+    if !nodes[idx].is_dir() || nodes[idx].child_len == 0 {
+        return;
+    }
+    let range = nodes[idx].child_range();
+    let mut size = 0u64;
+    let mut allocated = 0u64;
+    let mut files = 0u32;
+    let mut dirs = 0u32;
+    let mut newest = i64::MIN;
+    let mut has_live = false;
+    let mut has_cloud = false;
+
+    for child in &nodes[range] {
+        if child.is_removed() {
+            continue;
+        }
+        has_live = true;
+        size = size.saturating_add(child.size);
+        allocated = allocated.saturating_add(child.allocated);
+        files = files.saturating_add(child.files);
+        dirs = dirs
+            .saturating_add(child.dirs)
+            .saturating_add(u32::from(child.is_dir()));
+        if child.modified > newest {
+            newest = child.modified;
+        }
+        if child.is_cloud() {
+            has_cloud = true;
+        }
+    }
+
+    let dir = &mut nodes[idx];
+    dir.size = size;
+    dir.allocated = allocated;
+    dir.files = files;
+    dir.dirs = dirs;
+    if has_live {
+        dir.modified = newest;
+    }
+    if has_cloud {
+        dir.flags |= FLAG_CLOUD;
+    }
+}
+
 pub(crate) fn build_tree_bfs<K>(
     root_path: PathBuf,
     root: NodeSpec,
@@ -689,41 +735,7 @@ pub(crate) fn build_tree_bfs<K>(
 
     // BFS layout guarantees every child index > parent index, so a reverse pass aggregates bottom-up.
     for idx in (0..nodes.len()).rev() {
-        if !nodes[idx].is_dir() || nodes[idx].child_len == 0 {
-            continue;
-        }
-        let range = nodes[idx].child_range();
-        let mut size = 0u64;
-        let mut allocated = 0u64;
-        let mut files = 0u32;
-        let mut dirs = 0u32;
-        let mut newest = i64::MIN;
-        let mut has_cloud = false;
-
-        for child in &nodes[range] {
-            size = size.saturating_add(child.size);
-            allocated = allocated.saturating_add(child.allocated);
-            files = files.saturating_add(child.files);
-            dirs = dirs
-                .saturating_add(child.dirs)
-                .saturating_add(u32::from(child.is_dir()));
-            if child.modified > newest {
-                newest = child.modified;
-            }
-            if child.is_cloud() {
-                has_cloud = true;
-            }
-        }
-
-        let dir = &mut nodes[idx];
-        dir.size = size;
-        dir.allocated = allocated;
-        dir.files = files;
-        dir.dirs = dirs;
-        dir.modified = newest;
-        if has_cloud {
-            dir.flags |= FLAG_CLOUD;
-        }
+        aggregate_dir(&mut nodes, idx);
     }
 
     nodes.shrink_to_fit();
@@ -1278,6 +1290,262 @@ impl Tree {
 
         delta_allocated
     }
+
+    /// Replace node `id` in place with a freshly scanned subtree `sub` and re-aggregate ancestors.
+    ///
+    /// Node `id` keeps its arena slot, name, and parent so the parent's `child_range` stays valid.
+    /// Returns `false` without mutating when `id` is `0`, unknown, removed, `sub` is empty, or new
+    /// node IDs would overflow `u32`.
+    pub fn graft(&mut self, id: NodeId, sub: Tree) -> bool {
+        if id == 0 || sub.nodes.is_empty() {
+            return false;
+        }
+        let Some(target) = self.get_live(id) else {
+            return false;
+        };
+        let extra = sub.nodes.len() - 1;
+        let Ok(base) = u32::try_from(self.nodes.len()) else {
+            return false;
+        };
+        if extra > 0
+            && self
+                .nodes
+                .len()
+                .checked_add(extra)
+                .is_none_or(|n| n > u32::MAX as usize)
+        {
+            return false;
+        }
+
+        let old_first = if target.is_dir() && target.child_len > 0 {
+            target.first_child
+        } else {
+            0
+        };
+        let old_len = if target.is_dir() { target.child_len } else { 0 };
+        let kept_name = target.name.clone();
+
+        // ponytail: old descendants stay in the arena until the next full scan; ids are never reused.
+        if old_len > 0 {
+            let mut stack: Vec<NodeId> = (old_first..old_first.saturating_add(old_len)).collect();
+            while let Some(cur) = stack.pop() {
+                let node = &mut self.nodes[cur as usize];
+                if node.is_removed() {
+                    continue;
+                }
+                node.mark_removed();
+                if node.is_dir() && node.child_len > 0 {
+                    for cid in node.child_range() {
+                        stack.push(cid as NodeId);
+                    }
+                }
+            }
+        }
+
+        let mut sub_iter = sub.nodes.into_iter();
+        let Some(sub_root) = sub_iter.next() else {
+            return false;
+        };
+
+        let mut ext_remap = vec![0u32; sub.exts.len()];
+        let root_ext = if sub.exts.len() > 1 || !sub_root.is_dir() {
+            let mut self_ext_map: HashMap<Box<str>, u32> = self
+                .exts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| u32::try_from(i).ok().map(|idx| (e.clone(), idx)))
+                .collect();
+            for (sub_idx, ext) in sub.exts.iter().enumerate().skip(1) {
+                if let Some(&existing) = self_ext_map.get(ext.as_ref()) {
+                    ext_remap[sub_idx] = existing;
+                } else if let Ok(new_idx) = u32::try_from(self.exts.len()) {
+                    self.exts.push(ext.clone());
+                    self_ext_map.insert(ext.clone(), new_idx);
+                    ext_remap[sub_idx] = new_idx;
+                }
+            }
+            if sub_root.is_dir() {
+                0
+            } else {
+                intern_ext(false, &kept_name, &mut self.exts, &mut self_ext_map)
+            }
+        } else {
+            0
+        };
+
+        let node = &mut self.nodes[id as usize];
+        node.size = sub_root.size;
+        node.allocated = sub_root.allocated;
+        node.modified = sub_root.modified;
+        node.files = sub_root.files;
+        node.dirs = sub_root.dirs;
+        node.first_child = if sub_root.child_len > 0 {
+            base + sub_root.first_child - 1
+        } else {
+            0
+        };
+        node.child_len = sub_root.child_len;
+        node.ext = root_ext;
+        node.flags = sub_root.flags;
+
+        self.nodes.reserve(extra);
+        for mut n in sub_iter {
+            n.parent = if n.parent == 0 {
+                id
+            } else {
+                base + n.parent - 1
+            };
+            n.first_child = if n.child_len > 0 {
+                base + n.first_child - 1
+            } else {
+                0
+            };
+            n.ext = ext_remap.get(n.ext as usize).copied().unwrap_or(0);
+            self.nodes.push(n);
+        }
+
+        let mut anc = self.nodes[id as usize].parent;
+        while anc != NO_PARENT {
+            let idx = anc as usize;
+            if idx >= self.nodes.len() {
+                break;
+            }
+            aggregate_dir(&mut self.nodes, idx);
+            anc = self.nodes[idx].parent;
+        }
+        true
+    }
+
+    /// Write `id` and its live subtree as UTF-8 CSV (with BOM and CRLF line ends) in pre-order.
+    ///
+    /// Returns the number of data rows written; unknown or removed `id` writes only the header.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error from `out`.
+    pub fn write_csv(
+        &self,
+        id: NodeId,
+        out: &mut impl std::io::Write,
+        tz_offset_min: i32,
+    ) -> std::io::Result<u64> {
+        out.write_all(b"\xEF\xBB\xBFPath,Size,Allocated,Modified,Files,Folders\r\n")?;
+        if self.get_live(id).is_none() {
+            return Ok(0);
+        }
+
+        enum Step {
+            Enter { id: NodeId, is_start: bool },
+            Leave { prev_len: usize },
+        }
+
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut path_buf = self
+            .path(id)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut stack = vec![Step::Enter { id, is_start: true }];
+        let mut kids: Vec<NodeId> = Vec::new();
+        let mut rows = 0u64;
+
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Leave { prev_len } => {
+                    path_buf.truncate(prev_len);
+                }
+                Step::Enter { id: cur, is_start } => {
+                    let node = &self.nodes[cur as usize];
+                    if node.is_removed() {
+                        continue;
+                    }
+                    let prev_len = path_buf.len();
+                    if !is_start {
+                        if !path_buf.ends_with(sep) {
+                            path_buf.push(sep);
+                        }
+                        path_buf.push_str(&node.name);
+                    }
+
+                    let trailing_sep = (node.is_dir() && !path_buf.ends_with(sep)).then_some(sep);
+                    write_csv_quoted(out, &path_buf, trailing_sep)?;
+                    write!(out, ",{},{}", node.size, node.allocated)?;
+                    out.write_all(b",")?;
+                    if node.modified != 0 {
+                        write!(
+                            out,
+                            "{}",
+                            crate::query::format_local_ms(node.modified, tz_offset_min)
+                        )?;
+                    }
+                    if node.is_dir() {
+                        write!(out, ",{},{}\r\n", node.files, node.dirs)?;
+                    } else {
+                        out.write_all(b",,\r\n")?;
+                    }
+                    rows += 1;
+
+                    if node.is_dir() && node.child_len > 0 {
+                        kids.clear();
+                        for cid in node.child_range() {
+                            if !self.nodes[cid].is_removed() {
+                                kids.push(cid as NodeId);
+                            }
+                        }
+                        if !kids.is_empty() {
+                            kids.sort_by(|&a, &b| {
+                                let na = &self.nodes[a as usize];
+                                let nb = &self.nodes[b as usize];
+                                nb.allocated
+                                    .cmp(&na.allocated)
+                                    .then_with(|| nb.size.cmp(&na.size))
+                                    .then_with(|| na.name.cmp(&nb.name))
+                            });
+                            if !is_start {
+                                stack.push(Step::Leave { prev_len });
+                            }
+                            for &cid in kids.iter().rev() {
+                                stack.push(Step::Enter {
+                                    id: cid,
+                                    is_start: false,
+                                });
+                            }
+                            continue;
+                        }
+                    }
+
+                    if !is_start {
+                        path_buf.truncate(prev_len);
+                    }
+                }
+            }
+        }
+
+        Ok(rows)
+    }
+}
+
+fn write_csv_quoted(
+    out: &mut impl std::io::Write,
+    s: &str,
+    trailing_sep: Option<char>,
+) -> std::io::Result<()> {
+    out.write_all(b"\"")?;
+    if !s.contains('"') {
+        out.write_all(s.as_bytes())?;
+    } else {
+        let mut rest = s;
+        while let Some(pos) = rest.find('"') {
+            out.write_all(&rest.as_bytes()[..pos])?;
+            out.write_all(b"\"\"")?;
+            rest = &rest[pos + 1..];
+        }
+        out.write_all(rest.as_bytes())?;
+    }
+    if let Some(sep) = trailing_sep {
+        let mut buf = [0u8; 4];
+        out.write_all(sep.encode_utf8(&mut buf).as_bytes())?;
+    }
+    out.write_all(b"\"")
 }
 
 /// Validate that a user-picked path is safe to delete.
@@ -1923,6 +2191,211 @@ mod tests {
         assert_eq!(
             fs::read(&target_file).expect("target file intact"),
             b"keep-file"
+        );
+    }
+
+    fn dump_subtree(
+        tree: &Tree,
+        id: NodeId,
+        rel: &str,
+        out: &mut Vec<(String, bool, u64, u64, u64, u64, String)>,
+    ) {
+        let v = tree.view(id).expect("live node");
+        out.push((
+            rel.to_string(),
+            v.is_dir,
+            v.size,
+            v.allocated,
+            v.files,
+            v.dirs,
+            v.ext,
+        ));
+        for child in tree.children(id) {
+            let child_rel = if rel.is_empty() {
+                child.name.clone()
+            } else {
+                format!("{rel}/{}", child.name)
+            };
+            dump_subtree(tree, child.id, &child_rel, out);
+        }
+    }
+
+    #[test]
+    fn test_graft_matches_fresh_scan_and_edge_cases() {
+        let fixture = build_fixture("graft");
+        let root = fixture.path();
+        let cancel = AtomicBool::new(false);
+
+        let mut tree = scan(root, &cancel, |_| {}).expect("initial scan");
+        let top = tree.children(tree.root());
+        let alpha_id = top.iter().find(|n| n.name == "alpha").expect("alpha").id;
+        let beta_id = top.iter().find(|n| n.name == "beta").expect("beta").id;
+        let old_nested_id = tree
+            .children(alpha_id)
+            .into_iter()
+            .find(|n| n.name == "nested")
+            .expect("nested")
+            .id;
+        let old_big_log_id = tree
+            .children(old_nested_id)
+            .into_iter()
+            .find(|n| n.name == "big.LOG")
+            .expect("big.LOG")
+            .id;
+
+        // Reject id 0 without mutating.
+        let dummy = scan(&root.join("alpha"), &cancel, |_| {}).expect("dummy scan");
+        assert!(!tree.graft(0, dummy));
+        assert!(tree.view(old_nested_id).is_some());
+
+        // Mutate alpha: add file with new ext, change existing file, delete file, add nested dir.
+        write_bytes(&root.join("alpha/new_data.parquet"), &[b'P'; 5000]);
+        write_bytes(&root.join("alpha/dup_a.txt"), &[b'A'; 9000]);
+        fs::remove_file(root.join("alpha/diff_same.txt")).expect("delete diff_same.txt");
+        write_bytes(&root.join("alpha/deep/sub/extra.rs"), &[b'R'; 300]);
+
+        let sub = scan(&root.join("alpha"), &cancel, |_| {}).expect("rescan alpha");
+        assert!(tree.graft(alpha_id, sub));
+
+        // Old descendants are dead, unrelated sibling keeps its id.
+        assert!(tree.view(old_nested_id).is_none());
+        assert!(tree.view(old_big_log_id).is_none());
+        assert!(tree.view(beta_id).is_some());
+        assert_eq!(tree.view(beta_id).expect("beta").name, "beta");
+
+        // New extension appears in extensions().
+        assert!(
+            tree.extensions(tree.root())
+                .iter()
+                .any(|e| e.ext == "parquet")
+        );
+        assert!(tree.extensions(alpha_id).iter().any(|e| e.ext == "rs"));
+
+        // Compare every total and full listing against a fresh scan.
+        let fresh = scan(root, &cancel, |_| {}).expect("fresh scan");
+        let mut grafted_list = Vec::new();
+        let mut fresh_list = Vec::new();
+        dump_subtree(&tree, tree.root(), "", &mut grafted_list);
+        dump_subtree(&fresh, fresh.root(), "", &mut fresh_list);
+        assert_eq!(grafted_list, fresh_list);
+        assert_eq!(tree.extensions(tree.root()), fresh.extensions(fresh.root()));
+
+        // Graft a second time after emptying alpha.
+        fs::remove_dir_all(root.join("alpha")).expect("clear alpha");
+        fs::create_dir_all(root.join("alpha")).expect("recreate empty alpha");
+        let empty_sub = scan(&root.join("alpha"), &cancel, |_| {}).expect("rescan empty alpha");
+        assert!(tree.graft(alpha_id, empty_sub));
+
+        let alpha_view = tree.view(alpha_id).expect("empty alpha");
+        assert_eq!(alpha_view.size, 0);
+        assert_eq!(alpha_view.allocated, 0);
+        assert_eq!(alpha_view.files, 0);
+        assert_eq!(alpha_view.dirs, 0);
+        assert!(!alpha_view.has_children);
+        assert!(tree.children(alpha_id).is_empty());
+
+        let fresh_after_empty = scan(root, &cancel, |_| {}).expect("fresh scan after empty");
+        let mut grafted_list2 = Vec::new();
+        let mut fresh_list2 = Vec::new();
+        dump_subtree(&tree, tree.root(), "", &mut grafted_list2);
+        dump_subtree(
+            &fresh_after_empty,
+            fresh_after_empty.root(),
+            "",
+            &mut fresh_list2,
+        );
+        assert_eq!(grafted_list2, fresh_list2);
+    }
+
+    #[test]
+    fn test_write_csv_exact_output_and_unknown_id() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let root_path = PathBuf::from(format!("{sep}root"));
+        let root_raw = RawNode {
+            name: Box::from("root"),
+            size: 0,
+            allocated: 0,
+            modified: 0,
+            is_dir: true,
+            cloud: false,
+            children: Box::new([
+                RawNode {
+                    name: Box::from("sub\"dir"),
+                    size: 0,
+                    allocated: 0,
+                    modified: 0,
+                    is_dir: true,
+                    cloud: false,
+                    children: Box::new([
+                        RawNode {
+                            name: Box::from("a\"b.txt"),
+                            size: 10,
+                            allocated: 4096,
+                            modified: 0,
+                            is_dir: false,
+                            cloud: false,
+                            children: Box::new([]),
+                        },
+                        RawNode {
+                            name: Box::from("gone.txt"),
+                            size: 99,
+                            allocated: 8192,
+                            modified: 0,
+                            is_dir: false,
+                            cloud: false,
+                            children: Box::new([]),
+                        },
+                    ]),
+                },
+                RawNode {
+                    name: Box::from("top.bin"),
+                    size: 500,
+                    allocated: 4096,
+                    modified: 1_704_067_200_000, // 2024-01-01 00:00:00 UTC
+                    is_dir: false,
+                    cloud: false,
+                    children: Box::new([]),
+                },
+            ]),
+        };
+
+        let mut tree = flatten_and_aggregate(root_path, root_raw, 5).expect("build csv tree");
+        let sub_id = tree
+            .children(tree.root())
+            .into_iter()
+            .find(|n| n.name == "sub\"dir")
+            .expect("sub dir")
+            .id;
+        let gone_id = tree
+            .children(sub_id)
+            .into_iter()
+            .find(|n| n.name == "gone.txt")
+            .expect("gone.txt")
+            .id;
+        assert!(tree.remove(gone_id) > 0);
+
+        let mut buf = Vec::new();
+        let rows = tree.write_csv(tree.root(), &mut buf, 0).expect("write_csv");
+        assert_eq!(rows, 4);
+        let text = String::from_utf8(buf).expect("utf8 csv");
+        let expected = format!(
+            "\u{FEFF}Path,Size,Allocated,Modified,Files,Folders\r\n\
+\"{sep}root{sep}\",510,8192,2024-01-01 00:00:00,2,1\r\n\
+\"{sep}root{sep}top.bin\",500,4096,2024-01-01 00:00:00,,\r\n\
+\"{sep}root{sep}sub\"\"dir{sep}\",10,4096,,1,0\r\n\
+\"{sep}root{sep}sub\"\"dir{sep}a\"\"b.txt\",10,4096,,,\r\n"
+        );
+        assert_eq!(text, expected);
+
+        // Unknown id writes only the header and returns 0 rows.
+        let mut unknown_buf = Vec::new();
+        let unknown_rows = tree
+            .write_csv(9999, &mut unknown_buf, 0)
+            .expect("write_csv unknown");
+        assert_eq!(unknown_rows, 0);
+        assert_eq!(
+            String::from_utf8(unknown_buf).expect("utf8"),
+            "\u{FEFF}Path,Size,Allocated,Modified,Files,Folders\r\n"
         );
     }
 }

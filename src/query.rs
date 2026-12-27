@@ -623,6 +623,59 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe as i64 - 719_468
 }
 
+/// Inverse of [`days_from_civil`]: civil `(year, month, day)` from days since 1970-01-01.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z.saturating_add(719_468);
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    (y, m as u32, d as u32)
+}
+
+struct LocalMs {
+    y: i64,
+    m: u32,
+    d: u32,
+    h: u32,
+    min: u32,
+    s: u32,
+}
+
+impl std::fmt::Display for LocalMs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            self.y, self.m, self.d, self.h, self.min, self.s
+        )
+    }
+}
+
+/// Format a Unix millisecond timestamp as local `yyyy-mm-dd HH:MM:SS` without allocating.
+/// `tz_offset_min` follows JS `Date.getTimezoneOffset()`: UTC minus local, in minutes (UTC+7 = -420).
+// ponytail: today's UTC offset is used for every date, so days across a DST change are off by an hour.
+pub(crate) fn format_local_ms(ms: i64, tz_offset_min: i32) -> impl std::fmt::Display {
+    let offset_ms = i64::from(tz_offset_min).saturating_mul(60_000);
+    let local_ms = ms.saturating_sub(offset_ms);
+    let days = local_ms.div_euclid(DAY_MS);
+    let secs = (local_ms.rem_euclid(DAY_MS) / 1000) as u32;
+    let (y, m, d) = civil_from_days(days);
+    LocalMs {
+        y,
+        m,
+        d,
+        h: secs / 3600,
+        min: (secs % 3600) / 60,
+        s: secs % 60,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -842,5 +895,32 @@ mod tests {
         ] {
             let _ = Query::parse(weird, 0, -420);
         }
+    }
+
+    #[test]
+    fn format_local_ms_cases() {
+        // UTC+7 (tz_offset_min = -420) crosses midnight into the next day.
+        assert_eq!(
+            format_local_ms(utc_ms(2026, 1, 9, 17, 30, 5), -420).to_string(),
+            "2026-01-10 00:30:05"
+        );
+        // Leap day.
+        assert_eq!(
+            format_local_ms(utc_ms(2024, 2, 29, 23, 59, 59), 0).to_string(),
+            "2024-02-29 23:59:59"
+        );
+        // Pre-1970 negative ms.
+        assert_eq!(
+            format_local_ms(utc_ms(1969, 12, 31, 23, 59, 59), 0).to_string(),
+            "1969-12-31 23:59:59"
+        );
+        assert_eq!(format_local_ms(-1, 0).to_string(), "1969-12-31 23:59:59");
+        // Extreme values must never panic.
+        let _ = format_local_ms(i64::MIN, 0).to_string();
+        let _ = format_local_ms(i64::MIN, -420).to_string();
+        let _ = format_local_ms(i64::MIN, 420).to_string();
+        let _ = format_local_ms(i64::MAX, 0).to_string();
+        let _ = format_local_ms(i64::MAX, -420).to_string();
+        let _ = format_local_ms(i64::MAX, 420).to_string();
     }
 }

@@ -9,12 +9,14 @@ import type {
   DeleteResult,
   DriveInfo,
   DriveView,
+  ExportReport,
   ExtStat,
   FileView,
   Group,
   ItemEvent,
   NodeId,
   NodeView,
+  RescanReport,
   ScanOptions,
   ScanProgress,
   ScanReport,
@@ -111,6 +113,7 @@ const mockDrives: DriveView[] = [
 
 let nodes = new Map<NodeId, InternalNode>();
 let rootId: NodeId = 1;
+let nextNodeId = 1;
 let cancelToken = 0;
 
 function buildMockTree(rootPath: string): InternalNode {
@@ -121,7 +124,7 @@ function buildMockTree(rootPath: string): InternalNode {
     Math.floor(now - rng() * maxDays * DAY);
 
   nodes = new Map<NodeId, InternalNode>();
-  let nextId = 1;
+  nextNodeId = 1;
 
   function addDir(
     parentId: NodeId | null,
@@ -129,7 +132,7 @@ function buildMockTree(rootPath: string): InternalNode {
     fullPath?: string,
     cloud = false
   ): InternalNode {
-    const id = nextId++;
+    const id = nextNodeId++;
     const parent = parentId !== null ? nodes.get(parentId) : undefined;
     const path = fullPath ?? (parent ? joinPath(parent.path, name) : name);
     const node: InternalNode = {
@@ -161,7 +164,7 @@ function buildMockTree(rootPath: string): InternalNode {
     allocatedOverride?: number,
     cloud = false
   ): InternalNode {
-    const id = nextId++;
+    const id = nextNodeId++;
     const parent = nodes.get(parentId)!;
     const logical = Math.max(0, Math.round(size));
     const allocated =
@@ -742,6 +745,103 @@ export async function analyze_delete(args: {
   recomputeSubtree(rootId);
   const root = nodes.get(rootId)!;
   return { results, root: toNodeView(root) };
+}
+
+function reassignDescendantIds(parentId: NodeId): void {
+  const parent = nodes.get(parentId);
+  if (!parent || !parent.isDir) return;
+  const newChildren: NodeId[] = [];
+  for (const oldChildId of parent.children) {
+    const child = nodes.get(oldChildId);
+    if (!child) continue;
+    const newId = nextNodeId++;
+    nodes.delete(oldChildId);
+    const cloned: InternalNode = {
+      ...child,
+      id: newId,
+      parentId,
+      children: [...child.children],
+    };
+    nodes.set(newId, cloned);
+    newChildren.push(newId);
+    if (cloned.isDir) {
+      reassignDescendantIds(newId);
+    }
+  }
+  parent.children = newChildren;
+}
+
+export async function analyze_rescan(args: {
+  id: NodeId;
+  onProgress: (p: ScanProgress) => void;
+}): Promise<RescanReport> {
+  const token = ++cancelToken;
+  const target = nodes.get(args.id);
+  if (!target || !target.isDir) {
+    const root = nodes.get(rootId)!;
+    return { root: toNodeView(root), removed: true };
+  }
+
+  const steps = 6;
+  for (let i = 1; i <= steps; i += 1) {
+    if (token !== cancelToken) {
+      throw "scan cancelled";
+    }
+    const frac = i / steps;
+    args.onProgress({
+      files: Math.round(target.files * frac),
+      dirs: Math.round(target.dirs * frac),
+      bytes: Math.round(target.allocated * frac),
+      current: target.path,
+    });
+    await sleep(90);
+  }
+
+  if (token !== cancelToken) {
+    throw "scan cancelled";
+  }
+
+  reassignDescendantIds(target.id);
+
+  const fileSize = 250 * MB;
+  const newFileId = nextNodeId++;
+  const newFile: InternalNode = {
+    id: newFileId,
+    parentId: target.id,
+    name: "rescan_new_file.bin",
+    path: joinPath(target.path, "rescan_new_file.bin"),
+    isDir: false,
+    size: fileSize,
+    allocated: Math.ceil(fileSize / 4096) * 4096,
+    synced: false,
+    cloud: target.synced,
+    files: 1,
+    dirs: 0,
+    modified: Date.now(),
+    ext: "bin",
+    children: [],
+  };
+  nodes.set(newFileId, newFile);
+  target.children.push(newFileId);
+
+  recomputeSubtree(rootId);
+  const root = nodes.get(rootId)!;
+  return { root: toNodeView(root), removed: false };
+}
+
+export async function analyze_export(args: {
+  id: NodeId;
+  tzOffsetMin: number;
+}): Promise<ExportReport | null> {
+  const node = nodes.get(args.id);
+  if (!node) {
+    throw "Folder no longer exists.";
+  }
+  await sleep(220);
+  return {
+    path: `C:\\Users\\me\\Documents\\${node.name}.csv`,
+    rows: node.files + node.dirs + 1,
+  };
 }
 
 // ============================================================================
