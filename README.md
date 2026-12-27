@@ -24,7 +24,8 @@ A fast disk space analyzer and junk cleaner for Windows 10 and 11, with WSL2 sup
 ## Features
 
 - **Fast scanning:** As administrator on an NTFS drive, Cleania reads the Master File Table directly, like WizTree. A full `C:` scan with about 670,000 files took a few seconds on the author's machine. Without admin rights, it scans folders in parallel instead.
-- **Clear view of what uses space:** A folder tree sorted by size, a treemap colored by file type, a file types breakdown, a list of the largest files, and search.
+- **Clear view of what uses space:** A folder tree sorted by space on disk, a treemap colored by file type, a file types breakdown and a list of the largest files. Cloud-only, compressed and sparse files count for what they really use.
+- **Advanced search:** Find files by wildcard, size, date, path or regular expression, for example `*.mp4 >=500m <2025/01/01`. See [Search](#search).
 - **Delete from anywhere:** Tick any files or folders on the drive, not just preset junk locations, and move them to the Recycle Bin or delete them permanently.
 - **Junk cleaner:** Clears Windows temp files, crash dumps, update downloads, package caches, project build folders and Docker leftovers.
 - **WSL2 aware:** Cleans the apt cache, old logs and `/tmp` inside your distros, and compacts their `ext4.vhdx` disks so the freed space goes back to `C:`.
@@ -71,6 +72,25 @@ Scanning in Analyze also runs a Cleaner scan, so junk results are ready when you
 > [!TIP]
 > For the fast NTFS scan, click **Restart as administrator** at the bottom left. You also need admin rights to clean system folders and compact WSL disks.
 
+### Search
+
+Search looks inside the folder you're viewing. Separate terms with spaces to match all of them.
+
+| Type | To find |
+| --- | --- |
+| `report` | Names that contain "report" |
+| `"my file"` | Exact text, including spaces and symbols |
+| `*.mp4` | Names that match a wildcard. `*` is any text, `?` is one character |
+| `*.` | Files without an extension |
+| `*.mp3\|*.wav` | Either one |
+| `!draft` | Names that don't contain "draft" |
+| `>=500m <=1g` | A file size range. Units are `k`, `m`, `g` and `t` |
+| `a>1g` | More than 1 GB of space on disk |
+| `<2025/01/01`, `>=today-7` | Modified before a date, or in the last 7 days |
+| `=file`, `=folder` | Only files or only folders |
+| `\Downloads\` | Text anywhere in the full path |
+| `/\d{4}` | A regular expression |
+
 ### Cleaner
 
 The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start a scan in Analyze. Then choose what to clean:
@@ -94,6 +114,7 @@ Cleania checks every delete before it happens:
 
 - **Protected locations:** Drive roots, network share roots, the scanned folder itself, `C:\Windows`, Program Files, `C:\Users`, your profile, `AppData`, `ProgramData` and registered WSL disks are refused. So are folders that contain any of them.
 - **Links:** Symbolic links and junctions are checked against where they point. Deleting one removes only the link, never its target.
+- **Cloud files:** Cleania warns you before you delete anything that syncs with OneDrive or a similar service, because that also deletes the cloud copy.
 - **Locked files:** Files that are in use are skipped and counted, not forced.
 - **Recycle Bin first:** Permanent delete is a separate action that you have to confirm. Files in the Recycle Bin still take up disk space until you empty it.
 

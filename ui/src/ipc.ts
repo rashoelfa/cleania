@@ -139,10 +139,11 @@ export async function analyzeSearch(
   query: string,
   limit: number
 ): Promise<FileView[]> {
+  const tzOffsetMin = new Date().getTimezoneOffset();
   if (!isTauriHost()) {
-    return (await getMock()).analyze_search({ id, query, limit });
+    return (await getMock()).analyze_search({ id, query, limit, tzOffsetMin });
   }
-  return invoke<FileView[]>("analyze_search", { id, query, limit });
+  return invoke<FileView[]>("analyze_search", { id, query, limit, tzOffsetMin });
 }
 
 export async function analyzeDelete(

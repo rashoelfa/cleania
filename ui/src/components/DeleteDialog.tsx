@@ -123,8 +123,17 @@ export function DeleteDialog({
                 <MessageBarBody>This can&apos;t be undone.</MessageBarBody>
               </MessageBar>
             )}
+            {pending.cloud && (
+              <MessageBar intent="warning">
+                <MessageBarBody>
+                  {pending.items.length === 1
+                    ? "This item syncs with a cloud service like OneDrive, or contains files that do. Deleting it here also deletes the synced files from the cloud and your other devices."
+                    : "Some of these items sync with a cloud service like OneDrive, or contain files that do. Deleting them here also deletes the synced files from the cloud and your other devices."}
+                </MessageBarBody>
+              </MessageBar>
+            )}
             <Text className={styles.summary}>
-              Total size: <strong>{formatBytes(pending.totalBytes)}</strong>
+              Space on disk: <strong>{formatBytes(pending.totalBytes)}</strong>
             </Text>
             <ul className={styles.pathList}>
               {visible.map((item) => (

@@ -96,8 +96,8 @@ pub(crate) fn delete_items_in_tree(
             continue;
         }
         match analyze::delete_path(&path, permanent, prot) {
-            Ok(freed_bytes) => {
-                tree.remove(id);
+            Ok(()) => {
+                let freed_bytes = tree.remove(id);
                 results.push(DeleteResult {
                     id,
                     path: path_str,
@@ -216,15 +216,16 @@ pub async fn analyze_extensions(
     with_tree(&state, move |t| Ok(t.extensions(id))).await
 }
 
-/// Search nodes under `id` by case-insensitive name substring.
+/// Search nodes under `id` with the advanced query syntax; a bad query returns a user-readable error.
 #[tauri::command]
 pub async fn analyze_search(
     id: NodeId,
     query: String,
     limit: usize,
+    tz_offset_min: i32,
     state: State<'_, AnalyzerState>,
 ) -> Result<Vec<FileView>, String> {
-    with_tree(&state, move |t| Ok(t.search(id, &query, limit))).await
+    with_tree(&state, move |t| t.search(id, &query, limit, tz_offset_min)).await
 }
 
 /// Delete selected nodes from disk (Recycle Bin or permanent) and update the active tree.
@@ -308,6 +309,7 @@ mod tests {
         let root_id = tree.root();
         let children = tree.children(root_id);
         let file_id = children[0].id;
+        let expected_freed = children[0].allocated;
         let bogus_id = 9999;
 
         let report = delete_items_in_tree(
@@ -331,9 +333,11 @@ mod tests {
         );
 
         assert_eq!(report.results[2].error, None);
-        assert_eq!(report.results[2].freed_bytes, 64);
+        assert_eq!(report.results[2].freed_bytes, expected_freed);
+        assert!(expected_freed >= 64);
         assert!(!file_a.exists());
         assert_eq!(report.root.size, 0);
+        assert_eq!(report.root.allocated, 0);
     }
 
     #[test]

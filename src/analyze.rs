@@ -1,5 +1,6 @@
 //! WizTree-style in-memory disk analyzer, query engine, and guarded deleter.
 
+use crate::query::{Candidate, Query};
 use crate::util;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -17,6 +18,8 @@ pub type NodeId = u32;
 const NO_PARENT: NodeId = u32::MAX;
 const FLAG_DIR: u8 = 1 << 0;
 const FLAG_REMOVED: u8 = 1 << 1;
+const FLAG_CLOUD: u8 = 1 << 2;
+const DEFAULT_CLUSTER_SIZE: u64 = 4096;
 pub(crate) const PROGRESS_INTERVAL_MS: u64 = 100;
 const CANCEL_CHECK_STRIDE: usize = 256;
 const PROGRESS_FLUSH_STRIDE: usize = 4096;
@@ -48,6 +51,10 @@ pub struct NodeView {
     pub is_dir: bool,
     /// Logical byte size; directories hold the sum of all descendants.
     pub size: u64,
+    /// Bytes allocated on disk; directories hold the sum of all descendants.
+    pub allocated: u64,
+    /// Whether this item, an ancestor, or a descendant is cloud-synced.
+    pub cloud: bool,
     /// Recursive file count (`1` for a file).
     pub files: u64,
     /// Recursive subdirectory count (`0` for a file).
@@ -79,13 +86,13 @@ pub struct TreemapNode {
     pub id: NodeId,
     /// Entry name.
     pub name: String,
-    /// Logical byte size.
+    /// Allocated bytes on disk.
     pub size: u64,
     /// Whether this node is a directory.
     pub is_dir: bool,
     /// Lowercase file extension without dot.
     pub ext: String,
-    /// Qualifying child nodes sorted by size descending.
+    /// Qualifying child nodes sorted by allocated bytes descending.
     pub children: Vec<TreemapNode>,
 }
 
@@ -95,7 +102,7 @@ pub struct TreemapNode {
 pub struct ExtStat {
     /// Lowercase extension without dot (`""` for files without an extension).
     pub ext: String,
-    /// Total logical bytes across matching files.
+    /// Total allocated bytes on disk across matching files.
     pub bytes: u64,
     /// Number of matching files.
     pub files: u64,
@@ -105,6 +112,7 @@ pub struct ExtStat {
 struct Node {
     name: Box<str>,
     size: u64,
+    allocated: u64,
     modified: i64,
     files: u32,
     dirs: u32,
@@ -115,7 +123,7 @@ struct Node {
     flags: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<Node>() <= 64);
+const _: () = assert!(std::mem::size_of::<Node>() <= 72);
 
 impl Node {
     #[inline]
@@ -126,6 +134,11 @@ impl Node {
     #[inline]
     fn is_removed(&self) -> bool {
         (self.flags & FLAG_REMOVED) != 0
+    }
+
+    #[inline]
+    fn is_cloud(&self) -> bool {
+        (self.flags & FLAG_CLOUD) != 0
     }
 
     #[inline]
@@ -152,15 +165,19 @@ pub struct Tree {
 pub(crate) struct NodeSpec {
     pub(crate) name: Box<str>,
     pub(crate) size: u64,
+    pub(crate) allocated: u64,
     pub(crate) modified: i64,
     pub(crate) is_dir: bool,
+    pub(crate) cloud: bool,
 }
 
 struct RawNode {
     name: Box<str>,
     size: u64,
+    allocated: u64,
     modified: i64,
     is_dir: bool,
+    cloud: bool,
     children: Box<[RawNode]>,
 }
 
@@ -260,8 +277,212 @@ fn intern_ext(
     id
 }
 
+fn round_up_cluster(len: u64, cluster: u64) -> u64 {
+    if len == 0 {
+        return 0;
+    }
+    let c = cluster.max(1);
+    len.div_ceil(c).saturating_mul(c)
+}
+
+#[cfg(windows)]
+fn to_win_wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const BACKSLASH: u16 = b'\\' as u16;
+    const SLASH: u16 = b'/' as u16;
+    const COLON: u16 = b':' as u16;
+    const QUESTION: u16 = b'?' as u16;
+    const DOT: u16 = b'.' as u16;
+
+    let raw: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let has_device_prefix = raw.len() >= 4
+        && raw[0] == BACKSLASH
+        && raw[1] == BACKSLASH
+        && (raw[2] == QUESTION || raw[2] == DOT)
+        && raw[3] == BACKSLASH;
+
+    if raw.len() >= 259 && !has_device_prefix {
+        let is_unc = raw.len() >= 2 && raw[0] == BACKSLASH && raw[1] == BACKSLASH;
+        let is_drive_abs = raw.len() >= 3
+            && u8::try_from(raw[0]).is_ok_and(|b| b.is_ascii_alphabetic())
+            && raw[1] == COLON
+            && (raw[2] == BACKSLASH || raw[2] == SLASH);
+
+        if is_unc {
+            let prefix: [u16; 8] = [
+                BACKSLASH,
+                BACKSLASH,
+                QUESTION,
+                BACKSLASH,
+                b'U' as u16,
+                b'N' as u16,
+                b'C' as u16,
+                BACKSLASH,
+            ];
+            let mut out = Vec::with_capacity(prefix.len() + raw.len() - 1);
+            out.extend_from_slice(&prefix);
+            out.extend(
+                raw[2..]
+                    .iter()
+                    .map(|&u| if u == SLASH { BACKSLASH } else { u }),
+            );
+            out.push(0);
+            return out;
+        }
+        if is_drive_abs {
+            let prefix: [u16; 4] = [BACKSLASH, BACKSLASH, QUESTION, BACKSLASH];
+            let mut out = Vec::with_capacity(prefix.len() + raw.len() + 1);
+            out.extend_from_slice(&prefix);
+            out.extend(raw.iter().map(|&u| if u == SLASH { BACKSLASH } else { u }));
+            out.push(0);
+            return out;
+        }
+    }
+
+    let mut out = raw;
+    out.push(0);
+    out
+}
+
+#[cfg(windows)]
+fn volume_cluster_size(root: &Path) -> u64 {
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
+
+    let wide = to_win_wide(root);
+    let mut vol_buf = vec![0u16; wide.len().max(260) + 1];
+    let buf_len = u32::try_from(vol_buf.len()).unwrap_or(u32::MAX);
+    // SAFETY: `wide` is NUL-terminated and `vol_buf` has `buf_len` writable UTF-16 units.
+    if unsafe { GetVolumePathNameW(wide.as_ptr(), vol_buf.as_mut_ptr(), buf_len) } == 0 {
+        return DEFAULT_CLUSTER_SIZE;
+    }
+
+    let mut sectors_per_cluster = 0u32;
+    let mut bytes_per_sector = 0u32;
+    let mut free_clusters = 0u32;
+    let mut total_clusters = 0u32;
+    // SAFETY: `vol_buf` is NUL-terminated by `GetVolumePathNameW` and output pointers are valid.
+    let ok = unsafe {
+        GetDiskFreeSpaceW(
+            vol_buf.as_ptr(),
+            &mut sectors_per_cluster,
+            &mut bytes_per_sector,
+            &mut free_clusters,
+            &mut total_clusters,
+        )
+    };
+    if ok != 0 {
+        let cluster = u64::from(sectors_per_cluster).saturating_mul(u64::from(bytes_per_sector));
+        if cluster > 0 {
+            return cluster;
+        }
+    }
+    DEFAULT_CLUSTER_SIZE
+}
+
+#[cfg(not(windows))]
+fn volume_cluster_size(_root: &Path) -> u64 {
+    DEFAULT_CLUSTER_SIZE
+}
+
+#[cfg(windows)]
+fn walked_file_allocated(path: &Path, meta: &Metadata, cluster: u64) -> u64 {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Storage::FileSystem::{GetCompressedFileSizeW, INVALID_FILE_SIZE};
+
+    const ALLOC_QUERY_ATTRS: u32 =
+        // ponytail: CompactOS (WOF) files hide their compression here and count at full size; finding
+        // them needs an open per file. The MFT scan gets them right.
+        0x0000_0200 | 0x0000_0400 | 0x0000_0800 | 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
+
+    let len = meta.len();
+    if (meta.file_attributes() & ALLOC_QUERY_ATTRS) != 0 {
+        let wide = to_win_wide(path);
+        let mut hi = 0u32;
+        // SAFETY: `wide` is NUL-terminated and `hi` points to valid writable storage.
+        let lo = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut hi) };
+        if lo != INVALID_FILE_SIZE || unsafe { GetLastError() } == 0 {
+            return (u64::from(hi) << 32) | u64::from(lo);
+        }
+    }
+    round_up_cluster(len, cluster)
+}
+
+#[cfg(not(windows))]
+fn walked_file_allocated(_path: &Path, meta: &Metadata, cluster: u64) -> u64 {
+    round_up_cluster(meta.len(), cluster)
+}
+
+#[cfg(windows)]
+fn query_reparse_tag(path: &Path) -> Option<u32> {
+    use std::mem::MaybeUninit;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+    let mut wide = to_win_wide(path);
+    wide.pop();
+    while wide
+        .last()
+        .is_some_and(|&u| u == b'\\' as u16 || u == b'/' as u16)
+    {
+        wide.pop();
+    }
+    if wide.is_empty() || wide.last() == Some(&(b':' as u16)) {
+        return None;
+    }
+    wide.push(0);
+
+    let mut data = MaybeUninit::<WIN32_FIND_DATAW>::zeroed();
+    // SAFETY: `wide` is NUL-terminated and `data` points to valid writable `WIN32_FIND_DATAW`.
+    let handle = unsafe { FindFirstFileW(wide.as_ptr(), data.as_mut_ptr()) };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: `FindFirstFileW` succeeded, so `data` is initialized and `handle` is valid to close.
+    let d = unsafe {
+        let d = data.assume_init();
+        FindClose(handle);
+        d
+    };
+    ((d.dwFileAttributes & 0x0400) != 0).then_some(d.dwReserved0)
+}
+
+#[cfg(windows)]
+fn is_cloud_reparse_entry(path: &Path, meta: &Metadata, parent_cloud: bool) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // PINNED | UNPINNED | RECALL_ON_DATA_ACCESS: set by sync engines, and visible even where
+    // Windows hides a placeholder's reparse point from us.
+    const CLOUD_ATTRS: u32 = 0x0008_0000 | 0x0010_0000 | 0x0040_0000;
+    let attrs = meta.file_attributes();
+    parent_cloud
+        || (attrs & CLOUD_ATTRS) != 0
+        || ((attrs & 0x0400) != 0
+            && query_reparse_tag(path).is_some_and(util::is_cloud_reparse_tag))
+}
+
+/// Whether `root` or a folder above it is a cloud sync folder. Asks the parent directory's listing,
+/// because metadata read by opening a OneDrive folder doesn't show its reparse point.
+#[cfg(windows)]
+fn is_inside_cloud(root: &Path) -> bool {
+    root.ancestors()
+        .any(|p| query_reparse_tag(p).is_some_and(util::is_cloud_reparse_tag))
+}
+
+#[cfg(not(windows))]
+fn is_inside_cloud(_root: &Path) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn is_cloud_reparse_entry(_path: &Path, _meta: &Metadata, parent_cloud: bool) -> bool {
+    parent_cloud
+}
+
 fn scan_dir(
     dir_path: &Path,
+    cluster: u64,
+    parent_cloud: bool,
     cancel: &AtomicBool,
     prog: &ScanReporter<'_, impl Fn(&ScanProgress) + Sync>,
 ) -> Result<Box<[RawNode]>, ()> {
@@ -273,7 +494,7 @@ fn scan_dir(
     };
 
     let mut entries = Vec::new();
-    let mut subdirs: Vec<(PathBuf, Box<str>, i64)> = Vec::new();
+    let mut subdirs: Vec<(PathBuf, Box<str>, i64, bool)> = Vec::new();
     let mut local_files = 0u64;
     let mut local_dirs = 0u64;
     let mut local_bytes = 0u64;
@@ -294,25 +515,34 @@ fn scan_dir(
             .into_boxed_str();
         let modified = meta_mtime_ms(&meta);
 
-        if util::is_reparse_or_symlink(&meta) {
+        if util::is_link(&meta) {
             entries.push(RawNode {
                 name,
                 size: 0,
+                allocated: 0,
                 modified,
                 is_dir: false,
+                cloud: parent_cloud,
                 children: Box::new([]),
             });
             local_files += 1;
         } else if meta.is_dir() {
-            subdirs.push((entry.path(), name, modified));
+            let path = entry.path();
+            let cloud = is_cloud_reparse_entry(&path, &meta, parent_cloud);
+            subdirs.push((path, name, modified, cloud));
             local_dirs += 1;
         } else {
+            let path = entry.path();
             let size = meta.len();
+            let allocated = walked_file_allocated(&path, &meta, cluster);
+            let cloud = is_cloud_reparse_entry(&path, &meta, parent_cloud);
             entries.push(RawNode {
                 name,
                 size,
+                allocated,
                 modified,
                 is_dir: false,
+                cloud,
                 children: Box::new([]),
             });
             local_files += 1;
@@ -336,13 +566,15 @@ fn scan_dir(
     }
 
     if subdirs.len() == 1 {
-        if let Some((path, name, modified)) = subdirs.into_iter().next() {
-            let children = scan_dir(&path, cancel, prog)?;
+        if let Some((path, name, modified, cloud)) = subdirs.into_iter().next() {
+            let children = scan_dir(&path, cluster, cloud, cancel, prog)?;
             entries.push(RawNode {
                 name,
                 size: 0,
+                allocated: 0,
                 modified,
                 is_dir: true,
+                cloud,
                 children,
             });
         }
@@ -351,13 +583,15 @@ fn scan_dir(
 
     let dir_nodes: Vec<RawNode> = subdirs
         .into_par_iter()
-        .map(|(path, name, modified)| {
-            let children = scan_dir(&path, cancel, prog)?;
+        .map(|(path, name, modified, cloud)| {
+            let children = scan_dir(&path, cluster, cloud, cancel, prog)?;
             Ok(RawNode {
                 name,
                 size: 0,
+                allocated: 0,
                 modified,
                 is_dir: true,
+                cloud,
                 children,
             })
         })
@@ -383,10 +617,17 @@ pub(crate) fn build_tree_bfs<K>(
     let mut child_buf: Vec<(NodeSpec, K)> = Vec::new();
 
     let root_ext = intern_ext(root.is_dir, &root.name, &mut exts, &mut ext_map);
-    let root_flags = if root.is_dir { FLAG_DIR } else { 0 };
+    let mut root_flags = 0u8;
+    if root.is_dir {
+        root_flags |= FLAG_DIR;
+    }
+    if root.cloud {
+        root_flags |= FLAG_CLOUD;
+    }
     nodes.push(Node {
         name: root.name,
         size: root.size,
+        allocated: root.allocated,
         modified: root.modified,
         files: u32::from(!root.is_dir),
         dirs: 0,
@@ -413,16 +654,24 @@ pub(crate) fn build_tree_bfs<K>(
         let parent_node = &mut nodes[parent_id as usize];
         parent_node.first_child = first_child;
         parent_node.child_len = child_len;
+        let parent_cloud = parent_node.is_cloud();
 
         nodes.reserve(child_buf.len());
         for (spec, child_key) in child_buf.drain(..) {
             let id = u32::try_from(nodes.len())
                 .map_err(|_| "tree exceeds u32 node limit".to_string())?;
             let ext = intern_ext(spec.is_dir, &spec.name, &mut exts, &mut ext_map);
-            let flags = if spec.is_dir { FLAG_DIR } else { 0 };
+            let mut flags = 0u8;
+            if spec.is_dir {
+                flags |= FLAG_DIR;
+            }
+            if spec.cloud || parent_cloud {
+                flags |= FLAG_CLOUD;
+            }
             nodes.push(Node {
                 name: spec.name,
                 size: spec.size,
+                allocated: spec.allocated,
                 modified: spec.modified,
                 files: u32::from(!spec.is_dir),
                 dirs: 0,
@@ -445,12 +694,15 @@ pub(crate) fn build_tree_bfs<K>(
         }
         let range = nodes[idx].child_range();
         let mut size = 0u64;
+        let mut allocated = 0u64;
         let mut files = 0u32;
         let mut dirs = 0u32;
         let mut newest = i64::MIN;
+        let mut has_cloud = false;
 
         for child in &nodes[range] {
             size = size.saturating_add(child.size);
+            allocated = allocated.saturating_add(child.allocated);
             files = files.saturating_add(child.files);
             dirs = dirs
                 .saturating_add(child.dirs)
@@ -458,13 +710,20 @@ pub(crate) fn build_tree_bfs<K>(
             if child.modified > newest {
                 newest = child.modified;
             }
+            if child.is_cloud() {
+                has_cloud = true;
+            }
         }
 
         let dir = &mut nodes[idx];
         dir.size = size;
+        dir.allocated = allocated;
         dir.files = files;
         dir.dirs = dirs;
         dir.modified = newest;
+        if has_cloud {
+            dir.flags |= FLAG_CLOUD;
+        }
     }
 
     nodes.shrink_to_fit();
@@ -486,8 +745,10 @@ fn flatten_and_aggregate(
     let root_spec = NodeSpec {
         name: root_raw.name,
         size: root_raw.size,
+        allocated: root_raw.allocated,
         modified: root_raw.modified,
         is_dir: root_raw.is_dir,
+        cloud: root_raw.cloud,
     };
     build_tree_bfs(
         root_path,
@@ -502,8 +763,10 @@ fn flatten_and_aggregate(
                     NodeSpec {
                         name: raw.name,
                         size: raw.size,
+                        allocated: raw.allocated,
                         modified: raw.modified,
                         is_dir: raw.is_dir,
+                        cloud: raw.cloud,
                     },
                     raw.children,
                 ));
@@ -514,7 +777,7 @@ fn flatten_and_aggregate(
 
 /// Walk `root` in parallel and return an aggregated [`Tree`].
 ///
-/// Symlinks, junctions, and reparse points are recorded as 0-byte leaf files and never followed.
+/// Symlinks, junctions, and mount points are recorded as 0-byte leaf files and never followed.
 /// Unreadable subdirectories are retained as empty directories.
 ///
 /// # Errors
@@ -544,30 +807,39 @@ pub fn scan(
     let root_name = root.to_string_lossy().into_owned().into_boxed_str();
     let root_mtime = meta_mtime_ms(&meta);
 
-    if util::is_reparse_or_symlink(&meta) {
+    if util::is_link(&meta) {
         let raw = RawNode {
             name: root_name,
             size: 0,
+            allocated: 0,
             modified: root_mtime,
             is_dir: false,
+            cloud: false,
             children: Box::new([]),
         };
         return flatten_and_aggregate(root.to_path_buf(), raw, 1);
     }
 
+    let cluster = volume_cluster_size(root);
+    let root_cloud = is_cloud_reparse_entry(root, &meta, is_inside_cloud(root));
+
     if !meta.is_dir() {
+        let allocated = walked_file_allocated(root, &meta, cluster);
         let raw = RawNode {
             name: root_name,
             size: meta.len(),
+            allocated,
             modified: root_mtime,
             is_dir: false,
+            cloud: root_cloud,
             children: Box::new([]),
         };
         return flatten_and_aggregate(root.to_path_buf(), raw, 1);
     }
 
     let reporter = ScanReporter::new(&on_progress);
-    let children = scan_dir(root, cancel, &reporter).map_err(|()| CANCELLED_ERR.to_string())?;
+    let children = scan_dir(root, cluster, root_cloud, cancel, &reporter)
+        .map_err(|()| CANCELLED_ERR.to_string())?;
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED_ERR.into());
     }
@@ -582,22 +854,13 @@ pub fn scan(
     let root_raw = RawNode {
         name: root_name,
         size: 0,
+        allocated: 0,
         modified: root_mtime,
         is_dir: true,
+        cloud: root_cloud,
         children,
     };
     flatten_and_aggregate(root.to_path_buf(), root_raw, est_nodes)
-}
-
-fn contains_ascii_icase(haystack: &str, needle_lower: &[u8]) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    haystack.as_bytes().windows(needle_lower.len()).any(|w| {
-        w.iter()
-            .zip(needle_lower)
-            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
-    })
 }
 
 impl Tree {
@@ -636,6 +899,8 @@ impl Tree {
             name: node.name.to_string(),
             is_dir: node.is_dir(),
             size: node.size,
+            allocated: node.allocated,
+            cloud: node.is_cloud(),
             files: u64::from(node.files),
             dirs: u64::from(node.dirs),
             modified: node.modified,
@@ -660,7 +925,7 @@ impl Tree {
         Some(self.node_view(id, node))
     }
 
-    /// Return live direct children of `id`, sorted by size descending then name ascending.
+    /// Return live direct children of `id`, sorted by allocated bytes descending, then logical size descending, then name ascending.
     #[must_use]
     pub fn children(&self, id: NodeId) -> Vec<NodeView> {
         let Some(parent) = self.get_live(id) else {
@@ -677,7 +942,12 @@ impl Tree {
                 out.push(self.node_view(cid as NodeId, node));
             }
         }
-        out.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+        out.sort_by(|a, b| {
+            b.allocated
+                .cmp(&a.allocated)
+                .then_with(|| b.size.cmp(&a.size))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         out
     }
 
@@ -721,7 +991,7 @@ impl Tree {
         Some(path)
     }
 
-    /// Build a recursive treemap rooted at `id`, pruning children smaller than `min_bytes`.
+    /// Build a recursive treemap rooted at `id`, pruning children with allocated bytes smaller than `min_bytes`.
     #[must_use]
     pub fn treemap(&self, id: NodeId, max_depth: u8, min_bytes: u64) -> Option<TreemapNode> {
         self.get_live(id)?;
@@ -736,17 +1006,26 @@ impl Tree {
             let mut kids = Vec::new();
             for cid in node.child_range() {
                 let child = &self.nodes[cid];
-                if !child.is_removed() && child.size >= min_bytes {
+                if !child.is_removed() && child.allocated >= min_bytes {
                     kids.push(self.build_treemap(cid as NodeId, depth_left - 1, min_bytes));
                 }
             }
-            kids.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+            kids.sort_by(|a, b| {
+                b.size
+                    .cmp(&a.size)
+                    .then_with(|| {
+                        self.nodes[b.id as usize]
+                            .size
+                            .cmp(&self.nodes[a.id as usize].size)
+                    })
+                    .then_with(|| a.name.cmp(&b.name))
+            });
             kids
         };
         TreemapNode {
             id,
             name: node.name.to_string(),
-            size: node.size,
+            size: node.allocated,
             is_dir: node.is_dir(),
             ext: self.ext_str(node.ext).to_string(),
             children,
@@ -775,7 +1054,7 @@ impl Tree {
             None => None,
         };
 
-        let mut heap: BinaryHeap<(Reverse<u64>, NodeId)> =
+        let mut heap: BinaryHeap<(Reverse<u64>, Reverse<u64>, NodeId)> =
             BinaryHeap::with_capacity(limit.min(1024));
         let mut stack = vec![under];
 
@@ -791,7 +1070,7 @@ impl Tree {
                     }
                 }
             } else if wanted_ext.is_none_or(|e| node.ext == e) {
-                let candidate = (Reverse(node.size), id);
+                let candidate = (Reverse(node.allocated), Reverse(node.size), id);
                 if heap.len() < limit {
                     heap.push(candidate);
                 } else if let Some(&worst) = heap.peek()
@@ -805,18 +1084,19 @@ impl Tree {
 
         let mut out: Vec<FileView> = heap
             .into_iter()
-            .filter_map(|(_, id)| self.file_view(id))
+            .filter_map(|(_, _, id)| self.file_view(id))
             .collect();
         out.sort_by(|a, b| {
             b.node
-                .size
-                .cmp(&a.node.size)
+                .allocated
+                .cmp(&a.node.allocated)
+                .then_with(|| b.node.size.cmp(&a.node.size))
                 .then_with(|| a.path.cmp(&b.path))
         });
         out
     }
 
-    /// Aggregate total bytes and file counts by extension under `under`, sorted by bytes descending.
+    /// Aggregate total allocated bytes and file counts by extension under `under`, sorted by bytes descending.
     #[must_use]
     pub fn extensions(&self, under: NodeId) -> Vec<ExtStat> {
         if self.get_live(under).is_none() {
@@ -837,7 +1117,7 @@ impl Tree {
                     }
                 }
             } else if let Some(slot) = totals.get_mut(node.ext as usize) {
-                slot.0 = slot.0.saturating_add(node.size);
+                slot.0 = slot.0.saturating_add(node.allocated);
                 slot.1 += 1;
             }
         }
@@ -861,18 +1141,28 @@ impl Tree {
         out
     }
 
-    /// Search files and directories under `under` by case-insensitive name substring, sorted by size descending.
-    #[must_use]
-    pub fn search(&self, under: NodeId, query: &str, limit: usize) -> Vec<FileView> {
+    /// Search files and directories under `under` with the [`Query`] syntax, sorted by allocated bytes descending.
+    ///
+    /// `tz_offset_min` is UTC minus local time in minutes, as JS `Date.getTimezoneOffset()` returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a user-readable message when `query` cannot be parsed.
+    // ponytail: today's UTC offset is used for every date, so days across a DST change are off by an hour.
+    pub fn search(
+        &self,
+        under: NodeId,
+        query: &str,
+        limit: usize,
+        tz_offset_min: i32,
+    ) -> Result<Vec<FileView>, String> {
+        let query = Query::parse(query, system_time_to_ms(SystemTime::now()), tz_offset_min)?;
         let Some(root_node) = self.get_live(under) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if limit == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-
-        let ascii_needle = query.is_ascii().then(|| query.to_ascii_lowercase());
-        let unicode_needle = (!query.is_ascii()).then(|| query.to_lowercase());
 
         let mut stack = Vec::new();
         if root_node.is_dir() {
@@ -885,7 +1175,7 @@ impl Tree {
             stack.push(under);
         }
 
-        let mut heap: BinaryHeap<(Reverse<u64>, NodeId)> =
+        let mut heap: BinaryHeap<(Reverse<u64>, Reverse<u64>, NodeId)> =
             BinaryHeap::with_capacity(limit.min(1024));
 
         while let Some(id) = stack.pop() {
@@ -893,16 +1183,21 @@ impl Tree {
             if node.is_removed() {
                 continue;
             }
-            let matched = if let Some(ref needle) = ascii_needle {
-                contains_ascii_icase(&node.name, needle.as_bytes())
-            } else if let Some(ref needle) = unicode_needle {
-                node.name.to_lowercase().contains(needle)
-            } else {
-                false
+            let candidate = Candidate {
+                name: &node.name,
+                is_dir: node.is_dir(),
+                size: node.size,
+                allocated: node.allocated,
+                modified: node.modified,
             };
+            let matched = query.matches(&candidate, || {
+                self.path(id)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
 
             if matched {
-                let candidate = (Reverse(node.size), id);
+                let candidate = (Reverse(node.allocated), Reverse(node.size), id);
                 if heap.len() < limit {
                     heap.push(candidate);
                 } else if let Some(&worst) = heap.peek()
@@ -924,20 +1219,21 @@ impl Tree {
 
         let mut out: Vec<FileView> = heap
             .into_iter()
-            .filter_map(|(_, id)| self.file_view(id))
+            .filter_map(|(_, _, id)| self.file_view(id))
             .collect();
         out.sort_by(|a, b| {
             b.node
-                .size
-                .cmp(&a.node.size)
+                .allocated
+                .cmp(&a.node.allocated)
+                .then_with(|| b.node.size.cmp(&a.node.size))
                 .then_with(|| a.path.cmp(&b.path))
         });
-        out
+        Ok(out)
     }
 
     /// Mark `id` and its subtree removed, subtracting its totals from every ancestor.
     ///
-    /// Returns the removed byte count, or `0` for the root, unknown, or already-removed nodes.
+    /// Returns the removed allocated byte count, or `0` for the root, unknown, or already-removed nodes.
     pub fn remove(&mut self, id: NodeId) -> u64 {
         if id == 0 {
             return 0;
@@ -950,6 +1246,7 @@ impl Tree {
         }
 
         let delta_size = target.size;
+        let delta_allocated = target.allocated;
         let delta_files = target.files;
         let delta_dirs = target.dirs.saturating_add(u32::from(target.is_dir()));
         let mut parent = target.parent;
@@ -973,12 +1270,13 @@ impl Tree {
                 break;
             };
             anc.size = anc.size.saturating_sub(delta_size);
+            anc.allocated = anc.allocated.saturating_sub(delta_allocated);
             anc.files = anc.files.saturating_sub(delta_files);
             anc.dirs = anc.dirs.saturating_sub(delta_dirs);
             parent = anc.parent;
         }
 
-        delta_size
+        delta_allocated
     }
 }
 
@@ -1025,32 +1323,24 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
     }
 }
 
-/// Delete a file or directory after verifying [`check_deletable`], returning freed bytes.
+/// Delete a file or directory after verifying [`check_deletable`].
 ///
 /// When `permanent` is `false`, moves the target to the OS Recycle Bin via `trash::delete`.
-/// When `permanent` is `true`, deletes directly via [`util::delete_entry`] without following
-/// symlinks or junctions.
+/// When `permanent` is `true`, deletes directly without following symlinks, junctions, or mount
+/// points.
 ///
 /// # Errors
 ///
 /// Returns an error if [`check_deletable`] rejects the path, metadata cannot be read, or deletion
 /// fails.
-pub fn delete_path(path: &Path, permanent: bool, prot: &util::ProtectedWin) -> Result<u64, String> {
+pub fn delete_path(path: &Path, permanent: bool, prot: &util::ProtectedWin) -> Result<(), String> {
     check_deletable(path, prot)?;
 
-    let meta =
-        fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
-    let bytes = if util::is_reparse_or_symlink(&meta) {
-        0
-    } else if meta.is_dir() {
-        util::dir_size(path)
-    } else {
-        meta.len()
-    };
+    fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
 
     if permanent {
         let mut stats = util::CleanStats::default();
-        if !util::delete_entry(path, &mut stats) {
+        if !util::delete_entry_with(path, &mut stats, util::is_link) {
             return Err(format!(
                 "could not delete {}: {} item(s) in use or access denied; the rest was deleted, scan again to refresh",
                 path.display(),
@@ -1062,7 +1352,7 @@ pub fn delete_path(path: &Path, permanent: bool, prot: &util::ProtectedWin) -> R
             .map_err(|e| format!("failed to move {} to trash: {e}", path.display()))?;
     }
 
-    Ok(bytes)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1173,17 +1463,24 @@ mod tests {
         assert_eq!(root_id, 0);
         assert_eq!(tree.root_path(), fixture.path());
 
+        let cluster = volume_cluster_size(fixture.path());
+        let big_alloc = round_up_cluster(70_000, cluster);
+        let alpha_alloc = 4 * cluster;
+        let beta_alloc = cluster + 3 * big_alloc;
+        let root_alloc = alpha_alloc + beta_alloc;
+
         let expected_files = if cfg!(unix) { 9 } else { 8 };
         let root_view = tree.view(root_id).expect("root view");
         assert_eq!(root_view.name, fixture.path().to_string_lossy());
         assert!(root_view.is_dir);
         assert_eq!(root_view.size, 210_850);
+        assert_eq!(root_view.allocated, root_alloc);
         assert_eq!(root_view.files, expected_files);
         assert_eq!(root_view.dirs, 4);
         assert!(root_view.has_children);
         assert_eq!(root_view.ext, "");
 
-        // Children ordered by size desc, ties by name.
+        // Children ordered by allocated desc, then logical size desc, then name.
         let top = tree.children(root_id);
         let top_names: Vec<&str> = top.iter().map(|n| n.name.as_str()).collect();
         if cfg!(unix) {
@@ -1192,7 +1489,9 @@ mod tests {
             assert_eq!(top_names, vec!["beta", "alpha", "empty_dir"]);
         }
         assert_eq!(top[0].size, 210_100);
+        assert_eq!(top[0].allocated, beta_alloc);
         assert_eq!(top[1].size, 750);
+        assert_eq!(top[1].allocated, alpha_alloc);
 
         // Symlink on unix must be recorded as a 0-byte leaf file and not followed.
         #[cfg(unix)]
@@ -1266,49 +1565,62 @@ mod tests {
         assert_eq!(no_ext[0].node.name, "README");
         assert_eq!(no_ext[0].node.size, 50);
 
-        // extensions totals sorted by bytes desc.
+        // extensions totals sorted by allocated bytes desc.
         let exts = tree.extensions(root_id);
         assert_eq!(
             exts,
             vec![
                 ExtStat {
                     ext: "bin".into(),
-                    bytes: 210_000,
+                    bytes: 3 * big_alloc,
                     files: 3,
                 },
                 ExtStat {
-                    ext: "log".into(),
-                    bytes: 500,
-                    files: 1,
-                },
-                ExtStat {
                     ext: "txt".into(),
-                    bytes: 300,
+                    bytes: 3 * cluster,
                     files: 3,
                 },
                 ExtStat {
                     ext: "".into(),
-                    bytes: 50,
+                    bytes: cluster,
                     files: if cfg!(unix) { 2 } else { 1 },
+                },
+                ExtStat {
+                    ext: "log".into(),
+                    bytes: cluster,
+                    files: 1,
                 },
             ]
         );
 
         // search case-insensitivity across files and dirs.
-        let hits = tree.search(root_id, "BIG", 10);
+        let hits = tree.search(root_id, "BIG", 10, 0).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].node.name, "big.LOG");
-        let dir_hits = tree.search(root_id, "ALP", 10);
+        let dir_hits = tree.search(root_id, "ALP", 10, 0).unwrap();
         assert_eq!(dir_hits.len(), 1);
         assert!(dir_hits[0].node.is_dir);
         assert_eq!(dir_hits[0].node.name, "alpha");
 
-        // treemap min_bytes pruning and depth 0.
+        // The query syntax sees real sizes, kinds and full paths.
+        let names = |q: &str| -> Vec<String> {
+            let hits = tree.search(root_id, q, 10, 0).unwrap();
+            hits.into_iter().map(|h| h.node.name).collect()
+        };
+        assert_eq!(names("*.bin >=70000").len(), 3);
+        assert_eq!(names("=folder >200000"), ["beta"]);
+        #[cfg(windows)]
+        assert_eq!(names(r"\beta\ *.bin").len(), 3);
+        assert!(tree.search(root_id, ">abc", 10, 0).is_err());
+
+        // treemap min_bytes pruning (allocated) and depth 0.
         let tm_depth0 = tree.treemap(root_id, 0, 0).expect("depth0 treemap");
         assert!(tm_depth0.children.is_empty());
-        assert_eq!(tm_depth0.size, 210_850);
+        assert_eq!(tm_depth0.size, root_alloc);
 
-        let tm_pruned = tree.treemap(root_id, 2, 1_000).expect("pruned treemap");
+        let tm_pruned = tree
+            .treemap(root_id, 2, alpha_alloc + 1)
+            .expect("pruned treemap");
         assert_eq!(tm_pruned.children.len(), 1);
         assert_eq!(tm_pruned.children[0].name, "beta");
         assert_eq!(tm_pruned.children[0].children.len(), 3);
@@ -1316,14 +1628,14 @@ mod tests {
             tm_pruned.children[0]
                 .children
                 .iter()
-                .all(|c| c.size == 70_000)
+                .all(|c| c.size == big_alloc)
         );
 
         // remove() cannot remove root.
         assert_eq!(tree.remove(root_id), 0);
 
-        // remove(nested_id) subtracts 550 bytes, 2 files, 1 dir from alpha and root and hides subtree.
-        assert_eq!(tree.remove(nested_id), 550);
+        // remove(nested_id) subtracts 550 logical bytes, 2*cluster allocated, 2 files, 1 dir from alpha and root.
+        assert_eq!(tree.remove(nested_id), 2 * cluster);
         assert_eq!(tree.remove(nested_id), 0);
         assert!(tree.view(nested_id).is_none());
         assert!(tree.view(big_log_id).is_none());
@@ -1332,11 +1644,13 @@ mod tests {
 
         let alpha_after = tree.view(alpha_id).expect("alpha after remove");
         assert_eq!(alpha_after.size, 200);
+        assert_eq!(alpha_after.allocated, 2 * cluster);
         assert_eq!(alpha_after.files, 2);
         assert_eq!(alpha_after.dirs, 0);
 
         let root_after = tree.view(root_id).expect("root after remove");
         assert_eq!(root_after.size, 210_300);
+        assert_eq!(root_after.allocated, root_alloc - 2 * cluster);
         assert_eq!(root_after.files, expected_files - 2);
         assert_eq!(root_after.dirs, 3);
         assert!(tree.children(alpha_id).iter().all(|c| c.id != nested_id));
@@ -1369,8 +1683,7 @@ mod tests {
 
         let target = fixture.path().join("alpha/diff_same.txt");
         assert!(target.exists());
-        let freed = delete_path(&target, true, &prot).expect("permanent delete fixture file");
-        assert_eq!(freed, 100);
+        delete_path(&target, true, &prot).expect("permanent delete fixture file");
         assert!(!target.exists());
 
         #[cfg(not(windows))]
@@ -1410,6 +1723,8 @@ mod tests {
             name: "a.txt".into(),
             is_dir: false,
             size: 42,
+            allocated: 4096,
+            cloud: true,
             files: 1,
             dirs: 0,
             modified: 1_700_000_000_000,
@@ -1423,6 +1738,191 @@ mod tests {
         let json = serde_json::to_string(&fv).expect("serialize FileView");
         assert!(json.contains("\"isDir\":false"));
         assert!(json.contains("\"hasChildren\":false"));
+        assert!(json.contains("\"allocated\":4096"));
+        assert!(json.contains("\"cloud\":true"));
         assert!(json.contains("\"path\":\"/tmp/a.txt\""));
+    }
+
+    #[test]
+    fn test_allocated_aggregation_ordering_and_remove() {
+        let dir = TempDirGuard::new("alloc_order");
+        let root_path = dir.path();
+        let cluster = volume_cluster_size(root_path);
+        let two_cluster_len = (cluster as usize) + 100;
+
+        write_bytes(
+            &root_path.join("big_dir/two_clusters.bin"),
+            &vec![b'X'; two_cluster_len],
+        );
+        write_bytes(&root_path.join("same_dir/a_small.txt"), &[b'1'; 10]);
+        write_bytes(&root_path.join("same_dir/z_bigger.txt"), &[b'2'; 500]);
+        write_bytes(&root_path.join("same_dir/b_tie.txt"), &[b'3'; 200]);
+        write_bytes(&root_path.join("same_dir/a_tie.txt"), &[b'4'; 200]);
+        write_bytes(&root_path.join("same_dir/empty.txt"), &[]);
+
+        let cancel = AtomicBool::new(false);
+        let mut tree = scan(root_path, &cancel, |_| {}).expect("scan alloc fixture");
+        let root_id = tree.root();
+
+        let top = tree.children(root_id);
+        let top_names: Vec<&str> = top.iter().map(|n| n.name.as_str()).collect();
+        // same_dir has 4 non-empty files (4 * cluster) > big_dir (2 * cluster), even though big_dir has larger logical size!
+        assert_eq!(top_names, vec!["same_dir", "big_dir"]);
+        let same_dir = &top[0];
+        let big_dir = &top[1];
+        assert_eq!(same_dir.allocated, 4 * cluster);
+        assert_eq!(same_dir.size, 910);
+        assert_eq!(big_dir.allocated, 2 * cluster);
+        assert_eq!(big_dir.size, two_cluster_len as u64);
+
+        let same_kids = tree.children(same_dir.id);
+        let same_names: Vec<&str> = same_kids.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(
+            same_names,
+            vec![
+                "z_bigger.txt",
+                "a_tie.txt",
+                "b_tie.txt",
+                "a_small.txt",
+                "empty.txt",
+            ]
+        );
+
+        let tm = tree.treemap(same_dir.id, 1, 1).expect("treemap same_dir");
+        assert_eq!(tm.size, 4 * cluster);
+        let tm_names: Vec<&str> = tm.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            tm_names,
+            vec!["z_bigger.txt", "a_tie.txt", "b_tie.txt", "a_small.txt"]
+        );
+        assert!(tm.children.iter().all(|c| c.size == cluster));
+
+        let largest = tree.largest_files(root_id, 10, None);
+        let largest_names: Vec<&str> = largest.iter().map(|f| f.node.name.as_str()).collect();
+        assert_eq!(
+            largest_names,
+            vec![
+                "two_clusters.bin",
+                "z_bigger.txt",
+                "a_tie.txt",
+                "b_tie.txt",
+                "a_small.txt",
+                "empty.txt",
+            ]
+        );
+
+        let search_hits = tree.search(root_id, ".txt", 10, 0).unwrap();
+        let search_names: Vec<&str> = search_hits.iter().map(|f| f.node.name.as_str()).collect();
+        assert_eq!(
+            search_names,
+            vec![
+                "z_bigger.txt",
+                "a_tie.txt",
+                "b_tie.txt",
+                "a_small.txt",
+                "empty.txt",
+            ]
+        );
+
+        let removed_alloc = tree.remove(same_dir.id);
+        assert_eq!(removed_alloc, 4 * cluster);
+        let root_after = tree.view(root_id).expect("root after remove");
+        assert_eq!(root_after.allocated, 2 * cluster);
+        assert_eq!(root_after.size, two_cluster_len as u64);
+    }
+
+    #[test]
+    fn test_cloud_flag_propagation_in_bfs() {
+        let root_raw = RawNode {
+            name: Box::from("root"),
+            size: 0,
+            allocated: 0,
+            modified: 0,
+            is_dir: true,
+            cloud: false,
+            children: Box::new([
+                RawNode {
+                    name: Box::from("cloud_dir"),
+                    size: 0,
+                    allocated: 0,
+                    modified: 0,
+                    is_dir: true,
+                    cloud: true,
+                    children: Box::new([RawNode {
+                        name: Box::from("inside.txt"),
+                        size: 100,
+                        allocated: 4096,
+                        modified: 0,
+                        is_dir: false,
+                        cloud: false,
+                        children: Box::new([]),
+                    }]),
+                },
+                RawNode {
+                    name: Box::from("plain_dir"),
+                    size: 0,
+                    allocated: 0,
+                    modified: 0,
+                    is_dir: true,
+                    cloud: false,
+                    children: Box::new([RawNode {
+                        name: Box::from("plain.txt"),
+                        size: 100,
+                        allocated: 4096,
+                        modified: 0,
+                        is_dir: false,
+                        cloud: false,
+                        children: Box::new([]),
+                    }]),
+                },
+            ]),
+        };
+
+        let tree = flatten_and_aggregate(PathBuf::from("/root"), root_raw, 5).expect("build tree");
+        assert!(tree.view(tree.root()).expect("root").cloud);
+        let top = tree.children(tree.root());
+        let cloud_dir = top
+            .iter()
+            .find(|n| n.name == "cloud_dir")
+            .expect("cloud_dir");
+        let plain_dir = top
+            .iter()
+            .find(|n| n.name == "plain_dir")
+            .expect("plain_dir");
+        assert!(cloud_dir.cloud);
+        assert!(!plain_dir.cloud);
+        assert!(tree.children(cloud_dir.id)[0].cloud);
+        assert!(!tree.children(plain_dir.id)[0].cloud);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_permanent_delete_dir_with_symlink_preserves_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDirGuard::new("del_sym");
+        let root = dir.path();
+        let target_dir = root.join("target_dir");
+        let target_file = root.join("target_file.txt");
+        let secret = target_dir.join("secret.txt");
+        write_bytes(&secret, b"keep-me");
+        write_bytes(&target_file, b"keep-file");
+
+        let victim = root.join("victim");
+        write_bytes(&victim.join("real.txt"), b"gone");
+        symlink(&target_dir, victim.join("link_dir")).expect("symlink dir");
+        symlink(&target_file, victim.join("link_file")).expect("symlink file");
+
+        delete_path(&victim, true, &empty_prot()).expect("delete victim dir");
+
+        assert!(!victim.exists());
+        assert_eq!(
+            fs::read(&secret).expect("target dir file intact"),
+            b"keep-me"
+        );
+        assert_eq!(
+            fs::read(&target_file).expect("target file intact"),
+            b"keep-file"
+        );
     }
 }

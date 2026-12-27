@@ -6,12 +6,20 @@ import {
   minimizeSelection,
 } from "./selection";
 
-function makeNode(id: NodeId, size: number, isDir = false): NodeView {
+function makeNode(
+  id: NodeId,
+  size: number,
+  isDir = false,
+  allocated = size,
+  cloud = false
+): NodeView {
   return {
     id,
     name: `node_${id}`,
     isDir,
     size,
+    allocated,
+    cloud,
     files: isDir ? 1 : 1,
     dirs: 0,
     modified: 0,
@@ -65,14 +73,26 @@ describe("selection minimisation", () => {
 
   it("computes total bytes without double counting descendants", () => {
     const map = new Map<NodeId, NodeView>([
-      [4, makeNode(4, 1000, true)],
-      [6, makeNode(6, 600, false)],
-      [7, makeNode(7, 400, false)],
-      [9, makeNode(9, 250, false)],
+      [4, makeNode(4, 1000, true, 1000)],
+      [6, makeNode(6, 600, false, 600)],
+      [7, makeNode(7, 400, false, 400)],
+      [9, makeNode(9, 250, false, 250)],
     ]);
     const summary = computeSelectionSummary(map, getParent);
     expect(summary.ids).toEqual([4, 9]);
     expect(summary.count).toBe(2);
     expect(summary.totalBytes).toBe(1250);
+  });
+
+  it("sums allocated bytes on disk rather than logical size", () => {
+    const map = new Map<NodeId, NodeView>([
+      [4, makeNode(4, 1000, true, 4096)],
+      [6, makeNode(6, 600, false, 0, true)],
+      [9, makeNode(9, 5000, false, 0, true)],
+    ]);
+    const summary = computeSelectionSummary(map, getParent);
+    expect(summary.ids).toEqual([4, 9]);
+    expect(summary.count).toBe(2);
+    expect(summary.totalBytes).toBe(4096);
   });
 });

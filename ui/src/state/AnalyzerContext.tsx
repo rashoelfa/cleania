@@ -34,13 +34,15 @@ export interface PendingDeleteItem {
   id: NodeId;
   name: string;
   path: string;
-  size: number;
+  allocated: number;
+  cloud: boolean;
 }
 
 export interface PendingDelete {
   items: PendingDeleteItem[];
   totalBytes: number;
   permanent: boolean;
+  cloud: boolean;
 }
 
 export interface AnalyzerContextValue {
@@ -400,25 +402,30 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       if (ids.length === 0) return;
       const items: PendingDeleteItem[] = [];
       for (const id of ids) {
-        const node = nodesByIdRef.current.get(id);
+        let node = nodesByIdRef.current.get(id);
         const path = await resolvePath(id);
-        if (!parentByIdRef.current.has(id)) {
+        if (!node || !parentByIdRef.current.has(id)) {
           // Deleted rows are drawn under their parent, which the tree may not have loaded.
           const chain = await ipc.analyzeAncestors(id).catch(() => []);
           const parentId = chain.at(-2)?.id;
-          if (parentId !== undefined) {
+          if (parentId !== undefined && !parentByIdRef.current.has(id)) {
             setParentById((prev) => new Map(prev).set(id, parentId));
+          }
+          if (!node) {
+            node = chain.at(-1);
           }
         }
         items.push({
           id,
           name: node?.name ?? path,
           path: path || node?.name || String(id),
-          size: node?.size ?? 0,
+          allocated: node?.allocated ?? 0,
+          cloud: node?.cloud ?? true,
         });
       }
-      const totalBytes = items.reduce((s, it) => s + it.size, 0);
-      setPendingDelete({ items, totalBytes, permanent });
+      const totalBytes = items.reduce((s, it) => s + it.allocated, 0);
+      const cloud = items.some((it) => it.cloud);
+      setPendingDelete({ items, totalBytes, permanent, cloud });
     },
     [resolvePath]
   );

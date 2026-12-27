@@ -17,6 +17,9 @@ import {
   Dropdown,
   Field,
   Option,
+  Popover,
+  PopoverSurface,
+  PopoverTrigger,
   ProgressBar,
   SearchBox,
   Text,
@@ -30,6 +33,7 @@ import {
 import {
   FolderOpen20Regular,
   HardDrive20Regular,
+  Info16Regular,
   Play20Regular,
   Stop20Regular,
 } from "@fluentui/react-icons";
@@ -109,6 +113,20 @@ const useStyles = makeStyles({
   },
   searchBox: {
     width: "240px",
+  },
+  tipsGrid: {
+    display: "grid",
+    gridTemplateColumns: "auto 1fr",
+    columnGap: tokens.spacingHorizontalM,
+    rowGap: tokens.spacingVerticalXS,
+    alignItems: "baseline",
+    ...typographyStyles.caption1,
+    color: tokens.colorNeutralForeground2,
+  },
+  tipsCode: {
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    color: tokens.colorNeutralForeground1,
+    whiteSpace: "nowrap",
   },
   progressStrip: {
     display: "flex",
@@ -553,6 +571,42 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
             }
           }}
         />
+        <Popover positioning="below-end">
+          <PopoverTrigger disableButtonEnhancement>
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={<Info16Regular />}
+              aria-label="Search tips"
+            />
+          </PopoverTrigger>
+          <PopoverSurface>
+            <div className={styles.tipsGrid}>
+              <code className={styles.tipsCode}>*.mp4</code>
+              <span>files ending in .mp4</span>
+              <code className={styles.tipsCode}>*.mp3|*.wav</code>
+              <span>either one</span>
+              <code className={styles.tipsCode}>report !draft</code>
+              <span>contains report, not draft</span>
+              <code className={styles.tipsCode}>&quot;my file&quot;</code>
+              <span>exact text with spaces</span>
+              <code className={styles.tipsCode}>&gt;=500m</code>
+              <span>500 MB or larger</span>
+              <code className={styles.tipsCode}>a&gt;1g</code>
+              <span>more than 1 GB on disk</span>
+              <code className={styles.tipsCode}>&lt;2025/01/01</code>
+              <span>modified before 2025</span>
+              <code className={styles.tipsCode}>&gt;=today-7</code>
+              <span>modified in the last 7 days</span>
+              <code className={styles.tipsCode}>=folder</code>
+              <span>only folders</span>
+              <code className={styles.tipsCode}>\Downloads\</code>
+              <span>anywhere in the path</span>
+              <code className={styles.tipsCode}>/\d&#123;4&#125;</code>
+              <span>regular expression</span>
+            </div>
+          </PopoverSurface>
+        </Popover>
       </Toolbar>
 
       {/* Scan progress */}
@@ -690,7 +744,8 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
               </Breadcrumb>
             </div>
             <Text className={styles.stats}>
-              {formatBytes(zoomNode.size)} · {formatCount(zoomNode.files)} files
+              {formatBytes(zoomNode.allocated)} · {formatCount(zoomNode.files)}{" "}
+              files
               {" · "}
               {formatCount(zoomNode.dirs)} folders
             </Text>
@@ -709,7 +764,7 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
               </div>
               <SidePane
                 zoomId={zoomId}
-                zoomSize={zoomNode.size}
+                zoomSize={zoomNode.allocated}
                 isDark={isDark}
                 revision={revision}
                 searchQuery={debouncedSearch}
@@ -737,7 +792,7 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
             >
               <Treemap
                 zoomId={zoomId}
-                rootSize={zoomNode.size}
+                rootSize={zoomNode.allocated}
                 rootPath={zoomPath || zoomNode.name}
                 isDark={isDark}
                 highlightExt={highlightExt}

@@ -212,6 +212,7 @@ export function SidePane({
   const [extStats, setExtStats] = useState<ExtStat[]>([]);
   const [largestFiles, setLargestFiles] = useState<FileView[]>([]);
   const [searchResults, setSearchResults] = useState<FileView[]>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const isSearching = searchQuery.trim().length >= 2;
   const listScrollRef = useRef<HTMLDivElement | null>(null);
@@ -256,19 +257,25 @@ export function SidePane({
     const q = searchQuery.trim();
     if (q.length < 2) {
       setSearchResults([]);
+      setSearchError(null);
       return;
     }
     let cancelled = false;
+    setSearchError(null);
     ipc
       .analyzeSearch(zoomId, q, 500)
       .then((results) => {
         if (!cancelled) {
+          setSearchError(null);
           setSearchResults(results);
           registerFileViews(results);
         }
       })
-      .catch(() => {
-        if (!cancelled) setSearchResults([]);
+      .catch((err) => {
+        if (!cancelled) {
+          setSearchResults([]);
+          setSearchError(typeof err === "string" ? err : String(err));
+        }
       });
     return () => {
       cancelled = true;
@@ -397,7 +404,11 @@ export function SidePane({
         </div>
       ) : (
         <div ref={listScrollRef} className={styles.listScroll}>
-          {activeFileList.length === 0 ? (
+          {isSearching && searchError ? (
+            <div className={styles.empty} role="alert">
+              {searchError}
+            </div>
+          ) : activeFileList.length === 0 ? (
             <div className={styles.empty}>
               {isSearching
                 ? `No matches for "${searchQuery.trim()}".`
@@ -442,7 +453,7 @@ export function SidePane({
                             styles.sizeStrong
                           )}
                         >
-                          {formatBytes(file.size)}
+                          {formatBytes(file.allocated)}
                         </span>
                       </div>
                       <span className={styles.filePath} title={file.path}>

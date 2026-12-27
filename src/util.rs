@@ -47,6 +47,15 @@ pub fn fmt_size(bytes: u64) -> String {
     }
 }
 
+pub fn is_link(meta: &Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn is_cloud_reparse_tag(tag: u32) -> bool {
+    (tag & 0xFFFF_0FFF) == 0x9000_001A
+}
+
 pub fn is_reparse_or_symlink(meta: &Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
@@ -229,12 +238,16 @@ pub fn clean_dir_contents(root: &Path) -> CleanStats {
     stats
 }
 
-pub fn delete_entry(path: &Path, stats: &mut CleanStats) -> bool {
+pub(crate) fn delete_entry_with(
+    path: &Path,
+    stats: &mut CleanStats,
+    is_leaf_link: fn(&Metadata) -> bool,
+) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         stats.skipped += 1;
         return false;
     };
-    if is_reparse_or_symlink(&meta) {
+    if is_leaf_link(&meta) {
         if fs::remove_file(path)
             .or_else(|_| fs::remove_dir(path))
             .is_ok()
@@ -248,7 +261,7 @@ pub fn delete_entry(path: &Path, stats: &mut CleanStats) -> bool {
         let mut child_failed = false;
         if let Ok(rd) = fs::read_dir(path) {
             for e in rd.flatten() {
-                if !delete_entry(&e.path(), stats) {
+                if !delete_entry_with(&e.path(), stats, is_leaf_link) {
                     child_failed = true;
                 }
             }
@@ -268,6 +281,10 @@ pub fn delete_entry(path: &Path, stats: &mut CleanStats) -> bool {
         stats.skipped += 1;
         false
     }
+}
+
+pub fn delete_entry(path: &Path, stats: &mut CleanStats) -> bool {
+    delete_entry_with(path, stats, is_reparse_or_symlink)
 }
 
 pub fn run_cmd(program: &str, args: &[&str]) -> CmdResult {

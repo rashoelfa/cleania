@@ -5,6 +5,8 @@ export interface NodeView {
   name: string;
   isDir: boolean;
   size: number;
+  allocated: number;
+  cloud: boolean;
   files: number;
   dirs: number;
   modified: number; // unix ms

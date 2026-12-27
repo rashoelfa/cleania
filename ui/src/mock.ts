@@ -29,6 +29,9 @@ interface InternalNode {
   path: string;
   isDir: boolean;
   size: number;
+  allocated: number;
+  synced: boolean; // is itself a cloud item; `cloud` also covers its ancestors and contents
+  cloud: boolean;
   files: number;
   dirs: number;
   modified: number;
@@ -63,6 +66,8 @@ function toNodeView(n: InternalNode): NodeView {
     name: n.name,
     isDir: n.isDir,
     size: n.size,
+    allocated: n.allocated,
+    cloud: n.cloud,
     files: n.files,
     dirs: n.dirs,
     modified: n.modified,
@@ -118,7 +123,12 @@ function buildMockTree(rootPath: string): InternalNode {
   nodes = new Map<NodeId, InternalNode>();
   let nextId = 1;
 
-  function addDir(parentId: NodeId | null, name: string, fullPath?: string): InternalNode {
+  function addDir(
+    parentId: NodeId | null,
+    name: string,
+    fullPath?: string,
+    cloud = false
+  ): InternalNode {
     const id = nextId++;
     const parent = parentId !== null ? nodes.get(parentId) : undefined;
     const path = fullPath ?? (parent ? joinPath(parent.path, name) : name);
@@ -129,6 +139,9 @@ function buildMockTree(rootPath: string): InternalNode {
       path,
       isDir: true,
       size: 0,
+      allocated: 0,
+      synced: cloud,
+      cloud,
       files: 0,
       dirs: 0,
       modified: randDate(90),
@@ -144,17 +157,29 @@ function buildMockTree(rootPath: string): InternalNode {
     parentId: NodeId,
     name: string,
     size: number,
-    modified?: number
+    modified?: number,
+    allocatedOverride?: number,
+    cloud = false
   ): InternalNode {
     const id = nextId++;
     const parent = nodes.get(parentId)!;
+    const logical = Math.max(0, Math.round(size));
+    const allocated =
+      allocatedOverride !== undefined
+        ? allocatedOverride
+        : logical <= 0
+          ? 0
+          : Math.ceil(logical / 4096) * 4096;
     const node: InternalNode = {
       id,
       parentId,
       name,
       path: joinPath(parent.path, name),
       isDir: false,
-      size: Math.max(0, Math.round(size)),
+      size: logical,
+      allocated,
+      synced: cloud,
+      cloud,
       files: 1,
       dirs: 0,
       modified: modified ?? randDate(365),
@@ -324,6 +349,12 @@ function buildMockTree(rootPath: string): InternalNode {
     addFile(music.id, `track_${String(i).padStart(3, "0")}.${ext}`, Math.round((3 + rng() * mult) * MB));
   }
 
+  // OneDrive (cloud-synced, including one cloud-only file with allocated 0)
+  const oneDrive = addDir(me.id, "OneDrive", undefined, true);
+  addFile(oneDrive.id, "Budget_2026.xlsx", Math.round(4.2 * MB), now - 2 * DAY);
+  addFile(oneDrive.id, "Notes_Archive.pdf", Math.round(18.5 * MB), now - 15 * DAY);
+  addFile(oneDrive.id, "Video_Archive_CloudOnly.mp4", Math.round(3.2 * GB), now - 40 * DAY, 0);
+
   // Windows (protected)
   const windows = addDir(root.id, "Windows");
   const system32 = addDir(windows.id, "System32");
@@ -369,33 +400,56 @@ function buildMockTree(rootPath: string): InternalNode {
   return root;
 }
 
-function recomputeSubtree(id: NodeId): { size: number; files: number; dirs: number } {
+function recomputeSubtree(
+  id: NodeId,
+  ancestorCloud = false
+): {
+  size: number;
+  allocated: number;
+  files: number;
+  dirs: number;
+  cloud: boolean;
+} {
   const node = nodes.get(id);
-  if (!node) return { size: 0, files: 0, dirs: 0 };
+  if (!node) return { size: 0, allocated: 0, files: 0, dirs: 0, cloud: false };
+  const nodeCloud = node.synced || ancestorCloud;
   if (!node.isDir) {
-    return { size: node.size, files: 1, dirs: 0 };
+    node.cloud = nodeCloud;
+    return {
+      size: node.size,
+      allocated: node.allocated,
+      files: 1,
+      dirs: 0,
+      cloud: node.cloud,
+    };
   }
   let size = 0;
+  let allocated = 0;
   let files = 0;
   let dirs = 0;
+  let anyChildCloud = false;
   for (const childId of node.children) {
     const child = nodes.get(childId);
     if (!child) continue;
-    const sub = recomputeSubtree(childId);
+    const sub = recomputeSubtree(childId, nodeCloud);
     size += sub.size;
+    allocated += sub.allocated;
     files += sub.files;
     dirs += sub.dirs + (child.isDir ? 1 : 0);
+    if (sub.cloud) anyChildCloud = true;
   }
   node.size = size;
+  node.allocated = allocated;
   node.files = files;
   node.dirs = dirs;
-  // Sort children by size desc
+  node.cloud = nodeCloud || anyChildCloud;
+  // Sort children by allocated desc
   node.children.sort((a, b) => {
     const na = nodes.get(a);
     const nb = nodes.get(b);
-    return (nb?.size ?? 0) - (na?.size ?? 0);
+    return (nb?.allocated ?? 0) - (na?.allocated ?? 0);
   });
-  return { size, files, dirs };
+  return { size, allocated, files, dirs, cloud: node.cloud };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -451,7 +505,7 @@ export async function analyze_scan(args: {
   const root = buildMockTree(args.path);
   const totalFiles = root.files;
   const totalDirs = root.dirs;
-  const totalBytes = root.size;
+  const totalBytes = root.allocated;
 
   const samplePaths = [
     `${args.path}Windows\\System32`,
@@ -498,7 +552,7 @@ export async function analyze_children(args: { id: NodeId }): Promise<NodeView[]
     const child = nodes.get(cid);
     if (child) children.push(toNodeView(child));
   }
-  children.sort((a, b) => b.size - a.size);
+  children.sort((a, b) => b.allocated - a.allocated);
   return children;
 }
 
@@ -526,14 +580,14 @@ export async function analyze_treemap(args: {
     if (n.isDir && remainingDepth > 0) {
       for (const cid of n.children) {
         const c = nodes.get(cid);
-        if (!c || c.size < args.minBytes || c.size <= 0) continue;
+        if (!c || c.allocated < args.minBytes || c.allocated <= 0) continue;
         children.push(build(cid, remainingDepth - 1));
       }
     }
     return {
       id: n.id,
       name: n.name,
-      size: n.size,
+      size: n.allocated,
       isDir: n.isDir,
       ext: n.ext,
       children,
@@ -572,7 +626,7 @@ export async function analyze_largest(args: {
   const filterExt = args.ext !== null ? args.ext.toLowerCase() : null;
   const filtered =
     filterExt !== null ? all.filter((f) => f.ext === filterExt) : all;
-  filtered.sort((a, b) => b.size - a.size);
+  filtered.sort((a, b) => b.allocated - a.allocated);
   return filtered.slice(0, args.limit).map(toFileView);
 }
 
@@ -582,7 +636,7 @@ export async function analyze_extensions(args: { id: NodeId }): Promise<ExtStat[
   const map = new Map<string, { bytes: number; files: number }>();
   for (const f of all) {
     const entry = map.get(f.ext) ?? { bytes: 0, files: 0 };
-    entry.bytes += f.size;
+    entry.bytes += f.allocated;
     entry.files += 1;
     map.set(f.ext, entry);
   }
@@ -598,8 +652,13 @@ export async function analyze_search(args: {
   id: NodeId;
   query: string;
   limit: number;
+  tzOffsetMin?: number;
 }): Promise<FileView[]> {
-  const q = args.query.trim().toLowerCase();
+  const raw = args.query.trim();
+  if (/^>[a-zA-Z]/.test(raw)) {
+    throw `Can't read "${raw}". Use a size like >500m, a date like >2026/01/31, or put it in quotes to search for the text.`;
+  }
+  const q = raw.toLowerCase();
   if (!q) return [];
   const matches: InternalNode[] = [];
   const stack: NodeId[] = [args.id];
@@ -616,7 +675,7 @@ export async function analyze_search(args: {
       }
     }
   }
-  matches.sort((a, b) => b.size - a.size);
+  matches.sort((a, b) => b.allocated - a.allocated);
   return matches.slice(0, args.limit).map(toFileView);
 }
 
@@ -674,7 +733,7 @@ export async function analyze_delete(args: {
       });
       continue;
     }
-    const freed = node.size;
+    const freed = node.allocated;
     const path = node.path;
     removeSubtree(id);
     results.push({ id, path, freedBytes: freed, error: null });

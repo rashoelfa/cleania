@@ -27,16 +27,21 @@ const ATTR_END: u32 = 0xFFFF_FFFF;
 const MFT_FLAG_IN_USE: u16 = 0x0001;
 const MFT_FLAG_DIR: u16 = 0x0002;
 const FILE_ATTR_REPARSE_POINT: u32 = 0x0400;
+const REPARSE_TAG_SURROGATE: u32 = 0x2000_0000;
+const ATTR_FLAG_COMPRESSED_OR_SPARSE: u16 = 0x80FF;
 
 const NS_DOS: u8 = 2;
 const REF_RECORD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 
-const ENTRY_IN_USE: u8 = 1 << 0;
-const ENTRY_IS_DIR: u8 = 1 << 1;
-const ENTRY_IS_REPARSE: u8 = 1 << 2;
-const ENTRY_NAME_IS_DOS: u8 = 1 << 3;
-const ENTRY_HAS_DATA: u8 = 1 << 4;
-const ENTRY_HAS_MTIME: u8 = 1 << 5;
+const ENTRY_IN_USE: u16 = 1 << 0;
+const ENTRY_IS_DIR: u16 = 1 << 1;
+const ENTRY_IS_REPARSE: u16 = 1 << 2;
+const ENTRY_NAME_IS_DOS: u16 = 1 << 3;
+const ENTRY_HAS_DATA: u16 = 1 << 4;
+const ENTRY_HAS_MTIME: u16 = 1 << 5;
+const ENTRY_REPARSE_NOT_LINK: u16 = 1 << 6;
+const ENTRY_CLOUD: u16 = 1 << 7;
+const ENTRY_TAG_KNOWN: u16 = 1 << 8;
 const NO_REC: u32 = u32::MAX;
 
 const FILETIME_EPOCH_MS: i64 = 11_644_473_600_000;
@@ -80,17 +85,34 @@ struct ParsedName {
     parent_seq: u16,
     name: Box<str>,
     is_dos: bool,
+    /// Copy of the reparse tag kept beside the name, when the entry is a reparse point.
+    reparse_tag: Option<u32>,
 }
 
 #[derive(Default)]
 struct MftEntry {
     name: Option<Box<str>>,
     size: u64,
+    allocated: u64,
     modified: i64,
     parent_rec: u32,
     parent_seq: u16,
     seq: u16,
-    flags: u8,
+    flags: u16,
+}
+
+impl MftEntry {
+    #[inline]
+    fn is_link(&self) -> bool {
+        (self.flags & ENTRY_IS_REPARSE) != 0 && (self.flags & ENTRY_REPARSE_NOT_LINK) == 0
+    }
+
+    /// Cloud synced, or a reparse point we couldn't identify: better one warning too many.
+    #[inline]
+    fn maybe_cloud(&self) -> bool {
+        (self.flags & ENTRY_CLOUD) != 0
+            || (self.flags & (ENTRY_IS_REPARSE | ENTRY_TAG_KNOWN)) == ENTRY_IS_REPARSE
+    }
 }
 
 struct ExtensionRecord {
@@ -98,9 +120,22 @@ struct ExtensionRecord {
     base_seq: u16,
     name: Option<ParsedName>,
     size: Option<u64>,
+    allocated: u64,
     modified: Option<i64>,
     is_reparse: bool,
+    reparse_tag: Option<u32>,
     mft_runs: Vec<(u64, Vec<DataRun>)>,
+}
+
+#[inline]
+fn apply_reparse_tag(flags: &mut u16, tag: u32) {
+    *flags |= ENTRY_IS_REPARSE | ENTRY_TAG_KNOWN;
+    if (tag & REPARSE_TAG_SURROGATE) == 0 {
+        *flags |= ENTRY_REPARSE_NOT_LINK;
+    }
+    if crate::util::is_cloud_reparse_tag(tag) {
+        *flags |= ENTRY_CLOUD;
+    }
 }
 
 enum ParsedRecord {
@@ -431,6 +466,10 @@ fn parse_file_name(val: &[u8]) -> Option<ParsedName> {
         parent_seq,
         name,
         is_dos: namespace == NS_DOS,
+        reparse_tag: u32_at(val, 0x38)
+            .filter(|attrs| (attrs & FILE_ATTR_REPARSE_POINT) != 0)
+            .and_then(|_| u32_at(val, 0x3C))
+            .filter(|&tag| tag != 0),
     })
 }
 
@@ -453,8 +492,16 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
 
     let mut kept_name: Option<ParsedName> = None;
     let mut data_size: Option<u64> = None;
+    let mut allocated: u64 = 0;
     let mut modified: Option<i64> = None;
     let mut is_reparse = false;
+    let mut reparse_tag: Option<u32> = None;
+    let mut name_reparse_tag: Option<u32> = None;
+    let is_metafile = if base_ref != 0 {
+        (base_ref & REF_RECORD_MASK) < METAFILE_LIMIT as u64
+    } else {
+        index < METAFILE_LIMIT
+    };
     let is_rec0_ext = base_ref != 0 && (base_ref & REF_RECORD_MASK) == 0;
     let mut mft_runs: Vec<(u64, Vec<DataRun>)> = Vec::new();
 
@@ -503,6 +550,7 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
                 if let Some(val) = resident_value(attr)
                     && let Some(parsed) = parse_file_name(val)
                 {
+                    name_reparse_tag = name_reparse_tag.or(parsed.reparse_tag);
                     let take = match &kept_name {
                         None => true,
                         Some(cur) => cur.is_dos && !parsed.is_dos,
@@ -512,9 +560,10 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
                     }
                 }
             }
-            ATTR_DATA if name_len == 0 => {
+            ATTR_DATA => {
                 if non_resident == 0 {
-                    if let Some(val_len) = u32_at(attr, 0x10)
+                    if name_len == 0
+                        && let Some(val_len) = u32_at(attr, 0x10)
                         && let Some(val_off) = u16_at(attr, 0x14).map(usize::from)
                         && let Ok(len_usize) = usize::try_from(val_len)
                         && val_off
@@ -525,10 +574,28 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
                     }
                 } else if let Some(start_vcn) = u64_at(attr, 0x10) {
                     if start_vcn == 0 {
-                        if let Some(real_size) = u64_at(attr, 0x30) {
+                        if name_len == 0
+                            && let Some(real_size) = u64_at(attr, 0x30)
+                        {
                             data_size = Some(real_size);
                         }
-                    } else if is_rec0_ext
+                        if (name_len == 0 || !is_metafile)
+                            && let Some(attr_flags) = u16_at(attr, 0x0C)
+                            && let Some(runs_off) = u16_at(attr, 0x20)
+                        {
+                            let alloc = if (attr_flags & ATTR_FLAG_COMPRESSED_OR_SPARSE) != 0
+                                && runs_off >= 0x48
+                            {
+                                u64_at(attr, 0x40)
+                            } else {
+                                u64_at(attr, 0x28)
+                            };
+                            if let Some(a) = alloc {
+                                allocated = allocated.saturating_add(a);
+                            }
+                        }
+                    } else if name_len == 0
+                        && is_rec0_ext
                         && let Some(runs_off) = u16_at(attr, 0x20).map(usize::from)
                         && let Some(runs_slice) = attr.get(runs_off..)
                         && let Some(runs) = decode_run_list(runs_slice)
@@ -539,9 +606,20 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
             }
             ATTR_REPARSE_POINT => {
                 is_reparse = true;
+                if non_resident == 0
+                    && let Some(val) = resident_value(attr)
+                    && let Some(tag) = u32_at(val, 0)
+                {
+                    reparse_tag = Some(tag);
+                }
             }
             _ => {}
         }
+    }
+
+    // A large $REPARSE_POINT is stored outside the record; the tag beside the name still tells links apart.
+    if is_reparse {
+        reparse_tag = reparse_tag.or(name_reparse_tag);
     }
 
     if base_ref != 0 {
@@ -550,8 +628,10 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
             base_seq: (base_ref >> 48) as u16,
             name: kept_name,
             size: data_size,
+            allocated,
             modified,
             is_reparse,
+            reparse_tag,
             mft_runs,
         }));
     }
@@ -562,6 +642,9 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
     }
     if is_reparse {
         entry_flags |= ENTRY_IS_REPARSE;
+    }
+    if let Some(tag) = reparse_tag {
+        apply_reparse_tag(&mut entry_flags, tag);
     }
     if data_size.is_some() {
         entry_flags |= ENTRY_HAS_DATA;
@@ -587,6 +670,7 @@ fn parse_record(record: &mut [u8], index: usize) -> Option<ParsedRecord> {
     Some(ParsedRecord::Base(MftEntry {
         name,
         size: data_size.unwrap_or(0),
+        allocated,
         modified: modified.unwrap_or(0),
         parent_rec,
         parent_seq,
@@ -612,6 +696,10 @@ fn merge_extensions(entries: &mut [MftEntry], extensions: Vec<ExtensionRecord>) 
         if ext.is_reparse {
             base.flags |= ENTRY_IS_REPARSE;
         }
+        if let Some(tag) = ext.reparse_tag {
+            apply_reparse_tag(&mut base.flags, tag);
+        }
+        base.allocated = base.allocated.saturating_add(ext.allocated);
         if let Some(mtime) = ext.modified
             && (base.flags & ENTRY_HAS_MTIME) == 0
         {
@@ -647,6 +735,7 @@ fn build_tree(root_path: PathBuf, entries: &mut [MftEntry]) -> Result<Tree, Stri
         .filter(|e| (e.flags & ENTRY_IN_USE) != 0 && (e.flags & ENTRY_IS_DIR) != 0)
         .ok_or_else(|| "missing or invalid MFT root record".to_string())?;
     let root_modified = root_entry.modified;
+    let root_cloud = root_entry.maybe_cloud();
 
     let n = entries.len();
     let mut first_child = vec![NO_REC; n];
@@ -669,7 +758,7 @@ fn build_tree(root_path: PathBuf, entries: &mut [MftEntry]) -> Result<Tree, Stri
         };
         if (parent.flags & ENTRY_IN_USE) == 0
             || (parent.flags & ENTRY_IS_DIR) == 0
-            || (parent.flags & ENTRY_IS_REPARSE) != 0
+            || parent.is_link()
             || parent.seq != entry.parent_seq
         {
             continue;
@@ -689,8 +778,10 @@ fn build_tree(root_path: PathBuf, entries: &mut [MftEntry]) -> Result<Tree, Stri
     let root_spec = NodeSpec {
         name: root_name,
         size: 0,
+        allocated: 0,
         modified: root_modified,
         is_dir: true,
+        cloud: root_cloud,
     };
 
     analyze::build_tree_bfs(
@@ -714,15 +805,23 @@ fn build_tree(root_path: PathBuf, entries: &mut [MftEntry]) -> Result<Tree, Stri
                     continue;
                 };
                 let is_metafile = idx < METAFILE_LIMIT;
-                let is_reparse = (entry.flags & ENTRY_IS_REPARSE) != 0;
-                let is_dir = !is_metafile && !is_reparse && (entry.flags & ENTRY_IS_DIR) != 0;
-                let size = if is_dir || is_reparse { 0 } else { entry.size };
+                let is_link = entry.is_link();
+                let is_dir = !is_metafile && !is_link && (entry.flags & ENTRY_IS_DIR) != 0;
+                let size = if is_dir || is_link { 0 } else { entry.size };
+                let allocated = if is_dir || is_link {
+                    0
+                } else {
+                    entry.allocated
+                };
+                let cloud = entry.maybe_cloud();
                 out.push((
                     NodeSpec {
                         name,
                         size,
+                        allocated,
                         modified: entry.modified,
                         is_dir,
+                        cloud,
                     },
                     idx,
                 ));
@@ -766,13 +865,13 @@ impl StreamState {
             Some(ParsedRecord::Base(entry)) => {
                 if idx != ROOT_RECORD {
                     let is_meta = idx < METAFILE_LIMIT;
-                    let is_reparse = (entry.flags & ENTRY_IS_REPARSE) != 0;
-                    let is_dir = !is_meta && !is_reparse && (entry.flags & ENTRY_IS_DIR) != 0;
+                    let is_link = entry.is_link();
+                    let is_dir = !is_meta && !is_link && (entry.flags & ENTRY_IS_DIR) != 0;
                     if is_dir {
                         self.dirs += 1;
                     } else {
                         self.files += 1;
-                        if !is_reparse {
+                        if !is_link {
                             self.bytes = self.bytes.saturating_add(entry.size);
                         }
                     }
@@ -1113,6 +1212,7 @@ mod tests {
         buf[0x09] = 0; // unnamed
         put_u64(&mut buf, 0x10, start_vcn);
         put_u16(&mut buf, 0x20, runs_off as u16);
+        put_u64(&mut buf, 0x28, real_size.div_ceil(4096) * 4096);
         put_u64(&mut buf, 0x30, real_size);
         buf[runs_off..runs_off + runs.len()].copy_from_slice(runs);
         buf
@@ -1120,6 +1220,78 @@ mod tests {
 
     fn build_nonresident_data_attr(start_vcn: u64, real_size: u64, runs: &[u8]) -> Vec<u8> {
         build_nonresident_attr(ATTR_DATA, start_vcn, real_size, runs)
+    }
+
+    fn build_nonresident_data_attr_ex(
+        stream_name: Option<&str>,
+        attr_flags: u16,
+        start_vcn: u64,
+        allocated_size: u64,
+        real_size: u64,
+        compressed_size: Option<u64>,
+        runs: &[u8],
+    ) -> Vec<u8> {
+        let name_u16: Vec<u16> = stream_name
+            .map(|s| s.encode_utf16().collect())
+            .unwrap_or_default();
+        let name_off = if compressed_size.is_some() {
+            0x48usize
+        } else {
+            0x40usize
+        };
+        let runs_off = (name_off + name_u16.len() * 2).div_ceil(8) * 8;
+        let total = (runs_off + runs.len()).div_ceil(8) * 8;
+        let mut buf = vec![0u8; total];
+        put_u32(&mut buf, 0x00, ATTR_DATA);
+        put_u32(&mut buf, 0x04, total as u32);
+        buf[0x08] = 1; // non-resident
+        buf[0x09] = name_u16.len() as u8;
+        if !name_u16.is_empty() {
+            put_u16(&mut buf, 0x0A, name_off as u16);
+        }
+        put_u16(&mut buf, 0x0C, attr_flags);
+        put_u64(&mut buf, 0x10, start_vcn);
+        put_u16(&mut buf, 0x20, runs_off as u16);
+        put_u64(&mut buf, 0x28, allocated_size);
+        put_u64(&mut buf, 0x30, real_size);
+        if let Some(cs) = compressed_size {
+            put_u64(&mut buf, 0x40, cs);
+        }
+        for (i, u) in name_u16.iter().enumerate() {
+            put_u16(&mut buf, name_off + i * 2, *u);
+        }
+        buf[runs_off..runs_off + runs.len()].copy_from_slice(runs);
+        buf
+    }
+
+    fn build_reparse_payload(tag: u32) -> [u8; 16] {
+        let mut payload = [0u8; 16];
+        put_u32(&mut payload, 0, tag);
+        payload
+    }
+
+    fn assemble_records(raw_records: Vec<Option<Vec<u8>>>) -> Tree {
+        let mut state = StreamState {
+            entries: Vec::new(),
+            extensions: Vec::new(),
+            rec0_seq: 1,
+            extents_by_vcn: BTreeMap::new(),
+            record_idx: 0,
+            files: 0,
+            dirs: 0,
+            bytes: 0,
+        };
+        state
+            .entries
+            .resize_with(raw_records.len(), MftEntry::default);
+        for (idx, maybe_rec) in raw_records.into_iter().enumerate() {
+            state.record_idx = idx;
+            if let Some(mut buf) = maybe_rec {
+                state.ingest_record(&mut buf);
+            }
+        }
+        merge_extensions(&mut state.entries, state.extensions);
+        build_tree(PathBuf::from(r"C:\"), &mut state.entries).expect("build tree")
     }
 
     fn build_mft_record(
@@ -1471,6 +1643,8 @@ mod tests {
 
         // Record 22: Reparse directory "junction" under root 5 (has 0x400 in $STANDARD_INFORMATION + $REPARSE_POINT).
         // Must appear as a 0-byte leaf file.
+        let mut junc_reparse = [0u8; 16];
+        put_u32(&mut junc_reparse, 0, 0xA000_0003);
         raw_records[22] = Some(build_mft_record(
             22,
             1,
@@ -1480,7 +1654,7 @@ mod tests {
             &[
                 build_std_info_attr(mtime_base, FILE_ATTR_REPARSE_POINT),
                 build_file_name_attr(5, 5, 1, "junction"),
-                build_resident_attr(ATTR_REPARSE_POINT, &[0u8; 16]),
+                build_resident_attr(ATTR_REPARSE_POINT, &junc_reparse),
             ],
         ));
 
@@ -1588,9 +1762,504 @@ mod tests {
                 ("junction", 0),
             ]
         );
-        assert!(tree.search(tree.root(), "orphan", 10).is_empty());
-        assert!(tree.search(tree.root(), "hidden", 10).is_empty());
-        assert!(tree.search(tree.root(), "cycle", 10).is_empty());
+        assert!(
+            tree.search(tree.root(), "orphan", 10, 0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            tree.search(tree.root(), "hidden", 10, 0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(tree.search(tree.root(), "cycle", 10, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_reparse_cloud_and_extension_tags() {
+        let mut raw_records: Vec<Option<Vec<u8>>> = vec![None; 35];
+        let run = [0x11, 0x01, 0x10, 0x00];
+
+        raw_records[5] = Some(build_mft_record(
+            5,
+            5,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[build_file_name_attr(5, 5, 3, ".")],
+        ));
+
+        // Plain ancestor "users" under root 5.
+        raw_records[16] = Some(build_mft_record(
+            16,
+            1,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[build_file_name_attr(5, 5, 1, "users")],
+        ));
+
+        // Cloud directory "OneDrive" (tag 0x9000_701A) under "users".
+        let cloud_payload = build_reparse_payload(0x9000_701A);
+        raw_records[17] = Some(build_mft_record(
+            17,
+            1,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[
+                build_std_info_attr(0, FILE_ATTR_REPARSE_POINT),
+                build_file_name_attr(16, 1, 1, "OneDrive"),
+                build_resident_attr(ATTR_REPARSE_POINT, &cloud_payload),
+            ],
+        ));
+
+        // Child inside "OneDrive" (inherits cloud downward).
+        raw_records[18] = Some(build_mft_record(
+            18,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(17, 1, 1, "cloud_doc.docx"),
+                build_nonresident_data_attr_ex(None, 0, 0, 4096, 2000, None, &run),
+            ],
+        ));
+
+        // Plain sibling directory under "users" -> must NOT get cloud flag.
+        raw_records[19] = Some(build_mft_record(
+            19,
+            1,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[build_file_name_attr(16, 1, 1, "plain_sibling")],
+        ));
+        raw_records[20] = Some(build_mft_record(
+            20,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(19, 1, 1, "local.txt"),
+                build_resident_attr(ATTR_DATA, &[1u8; 100]),
+            ],
+        ));
+
+        // Reparse flag in $STANDARD_INFORMATION with NO $REPARSE_POINT attribute -> link.
+        raw_records[21] = Some(build_mft_record(
+            21,
+            1,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[
+                build_std_info_attr(0, FILE_ATTR_REPARSE_POINT),
+                build_file_name_attr(5, 5, 1, "reparse_no_tag"),
+            ],
+        ));
+        raw_records[22] = Some(build_mft_record(
+            22,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(21, 1, 1, "dropped_no_tag.bin"),
+                build_nonresident_data_attr_ex(None, 0, 0, 8192, 5000, None, &run),
+            ],
+        ));
+
+        // Non-resident $REPARSE_POINT (tag unreadable) -> conservative link.
+        raw_records[23] = Some(build_mft_record(
+            23,
+            1,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[
+                build_std_info_attr(0, FILE_ATTR_REPARSE_POINT),
+                build_file_name_attr(5, 5, 1, "reparse_nonres"),
+                build_nonresident_attr(ATTR_REPARSE_POINT, 0, 16, &run),
+            ],
+        ));
+        raw_records[24] = Some(build_mft_record(
+            24,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(23, 1, 1, "dropped_nonres.bin"),
+                build_nonresident_data_attr_ex(None, 0, 0, 4096, 1000, None, &run),
+            ],
+        ));
+
+        // Non-resident $REPARSE_POINT, but the tag beside the name says cloud -> real folder.
+        let mut tagged_name = build_file_name_attr(5, 5, 1, "nonres_cloud");
+        put_u32(&mut tagged_name, 24 + 0x38, FILE_ATTR_REPARSE_POINT);
+        put_u32(&mut tagged_name, 24 + 0x3C, 0x9000_701A);
+        raw_records[31] = Some(build_mft_record(
+            31,
+            1,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[
+                build_std_info_attr(0, FILE_ATTR_REPARSE_POINT),
+                tagged_name,
+                build_nonresident_attr(ATTR_REPARSE_POINT, 0, 16, &run),
+            ],
+        ));
+        raw_records[32] = Some(build_mft_record(
+            32,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(31, 1, 1, "kept_nonres.bin"),
+                build_nonresident_data_attr_ex(None, 0, 0, 4096, 1000, None, &run),
+            ],
+        ));
+
+        // Cloud tag stored in an extension record.
+        raw_records[25] = Some(build_mft_record(
+            25,
+            2,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[
+                build_std_info_attr(0, FILE_ATTR_REPARSE_POINT),
+                build_file_name_attr(5, 5, 1, "ext_cloud"),
+            ],
+        ));
+        raw_records[26] = Some(build_mft_record(
+            26,
+            1,
+            MFT_FLAG_IN_USE,
+            make_ref(25, 2),
+            1,
+            &[build_resident_attr(ATTR_REPARSE_POINT, &cloud_payload)],
+        ));
+        raw_records[27] = Some(build_mft_record(
+            27,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(25, 2, 1, "in_ext_cloud.txt"),
+                build_nonresident_data_attr_ex(None, 0, 0, 4096, 1500, None, &run),
+            ],
+        ));
+
+        // Junction tag stored in an extension record -> treated as link, child dropped.
+        let junc_payload = build_reparse_payload(0xA000_0003);
+        raw_records[28] = Some(build_mft_record(
+            28,
+            1,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[
+                build_std_info_attr(0, FILE_ATTR_REPARSE_POINT),
+                build_file_name_attr(5, 5, 1, "ext_junc"),
+            ],
+        ));
+        raw_records[29] = Some(build_mft_record(
+            29,
+            1,
+            MFT_FLAG_IN_USE,
+            make_ref(28, 1),
+            1,
+            &[build_resident_attr(ATTR_REPARSE_POINT, &junc_payload)],
+        ));
+        raw_records[30] = Some(build_mft_record(
+            30,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(28, 1, 1, "dropped_ext_junc.bin"),
+                build_nonresident_data_attr_ex(None, 0, 0, 4096, 900, None, &run),
+            ],
+        ));
+
+        let tree = assemble_records(raw_records);
+        let root = tree.view(tree.root()).expect("root");
+        assert!(root.cloud);
+
+        let find_one = |name: &str| {
+            let hits: Vec<_> = tree
+                .search(tree.root(), name, 10, 0)
+                .unwrap()
+                .into_iter()
+                .filter(|h| h.node.name == name)
+                .collect();
+            assert_eq!(hits.len(), 1, "expected exactly 1 match for {name}");
+            hits[0].node.clone()
+        };
+
+        let users = find_one("users");
+        assert!(users.is_dir);
+        assert!(users.cloud);
+
+        let onedrive = find_one("OneDrive");
+        assert!(onedrive.is_dir);
+        assert!(onedrive.cloud);
+        assert_eq!(onedrive.size, 2000);
+        assert_eq!(onedrive.allocated, 4096);
+
+        let cloud_doc = find_one("cloud_doc.docx");
+        assert!(!cloud_doc.is_dir);
+        assert!(cloud_doc.cloud);
+        assert_eq!(cloud_doc.size, 2000);
+        assert_eq!(cloud_doc.allocated, 4096);
+
+        let plain_sibling = find_one("plain_sibling");
+        assert!(plain_sibling.is_dir);
+        assert!(!plain_sibling.cloud);
+        let local_txt = find_one("local.txt");
+        assert!(!local_txt.cloud);
+
+        let no_tag = find_one("reparse_no_tag");
+        assert!(!no_tag.is_dir);
+        assert_eq!(no_tag.size, 0);
+        assert_eq!(no_tag.allocated, 0);
+        assert!(no_tag.cloud, "an unidentified reparse point must warn");
+        assert!(
+            tree.search(tree.root(), "dropped_no_tag", 5, 0)
+                .unwrap()
+                .is_empty()
+        );
+
+        let nonres = find_one("reparse_nonres");
+        assert!(!nonres.is_dir);
+        assert_eq!(nonres.size, 0);
+        assert_eq!(nonres.allocated, 0);
+        assert!(
+            tree.search(tree.root(), "dropped_nonres", 5, 0)
+                .unwrap()
+                .is_empty()
+        );
+
+        let nonres_cloud = find_one("nonres_cloud");
+        assert!(nonres_cloud.is_dir && nonres_cloud.cloud);
+        assert_eq!(nonres_cloud.allocated, 4096);
+        assert!(find_one("kept_nonres.bin").cloud);
+
+        let ext_cloud = find_one("ext_cloud");
+        assert!(ext_cloud.is_dir);
+        assert!(ext_cloud.cloud);
+        assert_eq!(ext_cloud.size, 1500);
+        assert_eq!(ext_cloud.allocated, 4096);
+        let in_ext_cloud = find_one("in_ext_cloud.txt");
+        assert!(in_ext_cloud.cloud);
+
+        let ext_junc = find_one("ext_junc");
+        assert!(!ext_junc.is_dir);
+        assert_eq!(ext_junc.size, 0);
+        assert_eq!(ext_junc.allocated, 0);
+        assert!(
+            tree.search(tree.root(), "dropped_ext_junc", 5, 0)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn test_allocated_streams_sparse_extensions_and_badclus() {
+        let mut raw_records: Vec<Option<Vec<u8>>> = vec![None; 32];
+        let run = [0x11, 0x01, 0x10, 0x00];
+
+        raw_records[5] = Some(build_mft_record(
+            5,
+            5,
+            MFT_FLAG_IN_USE | MFT_FLAG_DIR,
+            0,
+            1,
+            &[build_file_name_attr(5, 5, 3, ".")],
+        ));
+
+        // Metafile record 8 ($BadClus): unnamed stream counted, named "$Bad" stream ignored.
+        raw_records[8] = Some(build_mft_record(
+            8,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(5, 5, 3, "$BadClus"),
+                build_nonresident_data_attr_ex(None, 0, 0, 4096, 4096, None, &run),
+                build_nonresident_data_attr_ex(
+                    Some("$Bad"),
+                    0,
+                    0,
+                    1_000_000_000_000,
+                    1_000_000_000_000,
+                    None,
+                    &run,
+                ),
+            ],
+        ));
+        // Extension record of metafile 8: named stream MUST also be ignored (decided by base_rec).
+        raw_records[30] = Some(build_mft_record(
+            30,
+            1,
+            MFT_FLAG_IN_USE,
+            make_ref(8, 1),
+            1,
+            &[build_nonresident_data_attr_ex(
+                Some("$BadExt"),
+                0,
+                0,
+                500_000_000_000,
+                500_000_000_000,
+                None,
+                &run,
+            )],
+        ));
+
+        // Plain non-resident file: allocated from 0x28.
+        raw_records[16] = Some(build_mft_record(
+            16,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(5, 5, 1, "plain.bin"),
+                build_nonresident_data_attr_ex(None, 0, 0, 8192, 5000, None, &run),
+            ],
+        ));
+
+        // Sparse non-resident file: flags 0x8000, runs_off >= 0x48 -> allocated from 0x40.
+        raw_records[17] = Some(build_mft_record(
+            17,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(5, 5, 1, "sparse.bin"),
+                build_nonresident_data_attr_ex(None, 0x8000, 0, 65_536, 65_536, Some(4096), &run),
+            ],
+        ));
+
+        // Resident file: allocated == 0.
+        raw_records[18] = Some(build_mft_record(
+            18,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(5, 5, 1, "resident.txt"),
+                build_resident_attr(ATTR_DATA, &[0x42; 250]),
+            ],
+        ));
+
+        // WOF-compressed file: non-link reparse tag 0x8000_0017, sparse 0-alloc unnamed stream
+        // + non-resident named stream "WofCompressedData".
+        let wof_payload = build_reparse_payload(0x8000_0017);
+        raw_records[19] = Some(build_mft_record(
+            19,
+            1,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_std_info_attr(0, FILE_ATTR_REPARSE_POINT),
+                build_file_name_attr(5, 5, 1, "wof.exe"),
+                build_resident_attr(ATTR_REPARSE_POINT, &wof_payload),
+                build_nonresident_data_attr_ex(None, 0x8000, 0, 100_000, 100_000, Some(0), &run),
+                build_nonresident_data_attr_ex(
+                    Some("WofCompressedData"),
+                    0,
+                    0,
+                    24_576,
+                    22_000,
+                    None,
+                    &run,
+                ),
+            ],
+        ));
+
+        // Extension-record data: base has unnamed stream (alloc 4096), extension has named stream (alloc 12288)
+        // plus a start_vcn > 0 continuation that must not be double-counted.
+        raw_records[20] = Some(build_mft_record(
+            20,
+            2,
+            MFT_FLAG_IN_USE,
+            0,
+            1,
+            &[
+                build_file_name_attr(5, 5, 1, "ext_data.dat"),
+                build_nonresident_data_attr_ex(None, 0, 0, 4096, 3000, None, &run),
+            ],
+        ));
+        raw_records[21] = Some(build_mft_record(
+            21,
+            1,
+            MFT_FLAG_IN_USE,
+            make_ref(20, 2),
+            1,
+            &[
+                build_nonresident_data_attr_ex(
+                    Some("ExtraStream"),
+                    0,
+                    0,
+                    12_288,
+                    10_000,
+                    None,
+                    &run,
+                ),
+                build_nonresident_data_attr_ex(None, 0, 1, 999_999, 999_999, None, &run),
+            ],
+        ));
+
+        let tree = assemble_records(raw_records);
+        let by_name = |name: &str| {
+            tree.children(tree.root())
+                .into_iter()
+                .find(|n| n.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+
+        let badclus = by_name("$BadClus");
+        assert_eq!(badclus.size, 4096);
+        assert_eq!(badclus.allocated, 4096);
+
+        let plain = by_name("plain.bin");
+        assert_eq!(plain.size, 5000);
+        assert_eq!(plain.allocated, 8192);
+
+        let sparse = by_name("sparse.bin");
+        assert_eq!(sparse.size, 65_536);
+        assert_eq!(sparse.allocated, 4096);
+
+        let resident = by_name("resident.txt");
+        assert_eq!(resident.size, 250);
+        assert_eq!(resident.allocated, 0);
+
+        let wof = by_name("wof.exe");
+        assert_eq!(wof.size, 100_000);
+        assert_eq!(wof.allocated, 24_576);
+        assert!(!wof.cloud);
+
+        let ext_data = by_name("ext_data.dat");
+        assert_eq!(ext_data.size, 3000);
+        assert_eq!(ext_data.allocated, 4096 + 12_288);
+
+        let root = tree.view(tree.root()).expect("root");
+        assert_eq!(root.size, 4096 + 5000 + 65_536 + 250 + 100_000 + 3000);
+        assert_eq!(root.allocated, 4096 + 8192 + 4096 + 24_576 + 16_384);
+        assert!(!root.cloud);
     }
 
     #[test]
@@ -1979,7 +2648,7 @@ mod tests {
             ("ext2_last.dat", 450),
             ("ext3_tail.txt", 700),
         ] {
-            let hits = tree.search(tree.root(), name, 5);
+            let hits = tree.search(tree.root(), name, 5, 0).unwrap();
             assert_eq!(hits.len(), 1, "expected '{name}' in tree");
             assert_eq!(hits[0].node.name, name);
             assert_eq!(hits[0].node.size, expected_size);

@@ -38,7 +38,14 @@ import {
 import { useAnalyzer } from "../../state/AnalyzerContext";
 import type { NodeId, NodeView } from "../../types";
 
-type SortKey = "name" | "percent" | "size" | "files" | "dirs" | "modified";
+type SortKey =
+  | "name"
+  | "percent"
+  | "allocated"
+  | "size"
+  | "files"
+  | "dirs"
+  | "modified";
 type SortDir = "asc" | "desc";
 
 interface FlatRow {
@@ -64,7 +71,7 @@ const useStyles = makeStyles({
   },
   header: {
     display: "grid",
-    gridTemplateColumns: "minmax(200px, 1fr) 112px 88px 68px 64px 80px",
+    gridTemplateColumns: "minmax(200px, 1fr) 112px 80px 80px 68px 64px 80px",
     alignItems: "center",
     height: "32px",
     paddingLeft: tokens.spacingHorizontalS,
@@ -117,7 +124,7 @@ const useStyles = makeStyles({
     width: "100%",
     height: `${ROW_HEIGHT}px`,
     display: "grid",
-    gridTemplateColumns: "minmax(200px, 1fr) 112px 88px 68px 64px 80px",
+    gridTemplateColumns: "minmax(200px, 1fr) 112px 80px 80px 68px 64px 80px",
     alignItems: "center",
     paddingLeft: tokens.spacingHorizontalS,
     paddingRight: tokens.spacingHorizontalS,
@@ -274,6 +281,9 @@ function sortSiblings(
         cmp = a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
         break;
       case "percent":
+      case "allocated":
+        cmp = a.allocated - b.allocated;
+        break;
       case "size":
         cmp = a.size - b.size;
         break;
@@ -322,7 +332,7 @@ export function TreeGrid({
 
   const [expandedIds, setExpandedIds] = useState<Set<NodeId>>(() => new Set());
   const [focusedId, setFocusedId] = useState<NodeId | null>(null);
-  const [sortKey, setSortKey] = useState<SortKey>("size");
+  const [sortKey, setSortKey] = useState<SortKey>("allocated");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -396,12 +406,12 @@ export function TreeGrid({
           deleted,
         });
         if (expanded) {
-          visit(child.id, child.size, path, depth + 1);
+          visit(child.id, child.allocated, path, depth + 1);
         }
       }
     };
 
-    visit(zoomId, zoomNode.size, zoomPath || zoomNode.name, 0);
+    visit(zoomId, zoomNode.allocated, zoomPath || zoomNode.name, 0);
     return out;
   }, [
     zoomId,
@@ -567,6 +577,14 @@ export function TreeGrid({
           type="button"
           className={mergeClasses(styles.headerCell, styles.headerRight)}
           role="columnheader"
+          onClick={() => handleSort("allocated")}
+        >
+          On disk {renderSortIcon("allocated")}
+        </button>
+        <button
+          type="button"
+          className={mergeClasses(styles.headerCell, styles.headerRight)}
+          role="columnheader"
           onClick={() => handleSort("size")}
         >
           Size {renderSortIcon("size")}
@@ -621,7 +639,7 @@ export function TreeGrid({
               const { checked, inherited } = isNodeChecked(node.id);
               const pct =
                 row.parentSize > 0
-                  ? Math.min(100, (node.size / row.parentSize) * 100)
+                  ? Math.min(100, (node.allocated / row.parentSize) * 100)
                   : 0;
               const isFocused = focusedId === node.id;
 
@@ -720,7 +738,9 @@ export function TreeGrid({
                         row.deleted && styles.textDeleted
                       )}
                     >
-                      {row.deleted ? "—" : formatPercent(node.size, row.parentSize)}
+                      {row.deleted
+                        ? "—"
+                        : formatPercent(node.allocated, row.parentSize)}
                     </span>
                   </div>
 
@@ -729,6 +749,16 @@ export function TreeGrid({
                     className={mergeClasses(
                       styles.numCell,
                       styles.sizeCell,
+                      row.deleted && styles.textDeleted
+                    )}
+                  >
+                    {formatBytes(node.allocated)}
+                  </div>
+
+                  <div
+                    role="gridcell"
+                    className={mergeClasses(
+                      styles.numCell,
                       row.deleted && styles.textDeleted
                     )}
                   >

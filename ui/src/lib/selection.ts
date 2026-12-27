@@ -53,7 +53,7 @@ export function computeSelectionSummary(
   for (const id of ids) {
     const node = checkedMap.get(id);
     if (node) {
-      totalBytes += node.size;
+      totalBytes += node.allocated;
     }
   }
   return {
