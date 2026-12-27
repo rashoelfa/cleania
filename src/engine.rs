@@ -88,9 +88,17 @@ pub enum ItemEvent {
     ItemDone { result: CleanResult },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum CompactEvent {
-    ShuttingDownWsl,
+    ShuttingDownWsl { round: u32 },
+    DiskLocked { distro: String },
+    DiskStarted { distro: String },
+    DiskProgress { distro: String, percent: u8 },
     DiskDone { result: CompactResult },
 }
 

@@ -1,5 +1,7 @@
 use crate::state::BusyGuard;
-use cleania::engine::{self, CompactResult, DriveInfo, ItemEvent, ScanOptions, ScanReport};
+use cleania::engine::{
+    self, CompactEvent, CompactResult, DriveInfo, ItemEvent, ScanOptions, ScanReport,
+};
 use cleania::wsl;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -174,7 +176,10 @@ pub async fn cleaner_clean(
 
 /// Shut down WSL and compact registered distro VHDX disks.
 #[tauri::command]
-pub async fn cleaner_compact(state: State<'_, CleanerState>) -> Result<CompactResponse, String> {
+pub async fn cleaner_compact(
+    on_event: Channel<CompactEvent>,
+    state: State<'_, CleanerState>,
+) -> Result<CompactResponse, String> {
     let guard = BusyGuard::try_acquire(&state.busy)?;
     let last_report = Arc::clone(&state.last_report);
 
@@ -198,7 +203,9 @@ pub async fn cleaner_compact(state: State<'_, CleanerState>) -> Result<CompactRe
             return Err("Administrator rights are required to compact WSL disks.".to_string());
         }
 
-        let results = engine::compact(|_| {});
+        let results = engine::compact(|ev| {
+            let _ = on_event.send(ev);
+        });
         let drive = engine::drive_info();
         Ok(CompactResponse { results, drive })
     })

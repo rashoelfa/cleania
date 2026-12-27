@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppInfo,
   CleanResponse,
+  CompactEvent,
   CompactResponse,
   DeleteReport,
   DriveView,
@@ -200,9 +201,15 @@ export async function cleanerClean(
   return invoke<CleanResponse>("cleaner_clean", { ids, onEvent: channel });
 }
 
-export async function cleanerCompact(): Promise<CompactResponse> {
-  if (!isTauriHost()) return (await getMock()).cleaner_compact();
-  return invoke<CompactResponse>("cleaner_compact");
+export async function cleanerCompact(
+  onEvent: (event: CompactEvent) => void
+): Promise<CompactResponse> {
+  if (!isTauriHost()) {
+    return (await getMock()).cleaner_compact({ onEvent });
+  }
+  const channel = new Channel<CompactEvent>();
+  channel.onmessage = onEvent;
+  return invoke<CompactResponse>("cleaner_compact", { onEvent: channel });
 }
 
 export async function validateTarget(

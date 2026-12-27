@@ -149,6 +149,13 @@ export type ItemEvent =
   | { type: "itemStarted"; id: string }
   | { type: "itemDone"; result: CleanResult };
 
+export type CompactEvent =
+  | { type: "shuttingDownWsl"; round: number }   // start of each attempt, 1-based; round > 1 = another program restarted WSL
+  | { type: "diskLocked"; distro: string }       // Cleania holds the disk, WSL can't take it back
+  | { type: "diskStarted"; distro: string }
+  | { type: "diskProgress"; distro: string; percent: number } // 0-100
+  | { type: "diskDone"; result: CompactResult }; // once per disk, also on failure
+
 export interface CleanResponse {
   freedBytes: number;
   drive: DriveInfo;

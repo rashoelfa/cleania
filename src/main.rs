@@ -256,9 +256,15 @@ fn run() -> Result<(), (u8, String)> {
         if !args.skip_compact {
             println!("== Step 3: Compact VHDX ==");
             compact_results = engine::compact(|ev| match ev {
-                CompactEvent::ShuttingDownWsl => {
+                CompactEvent::ShuttingDownWsl { round: 1 } => {
                     println!("  Shutting down WSL (all distros and WSL terminals will close)");
                 }
+                CompactEvent::ShuttingDownWsl { .. } => {
+                    println!("  WSL was restarted by another program, shutting it down again");
+                }
+                CompactEvent::DiskLocked { .. }
+                | CompactEvent::DiskStarted { .. }
+                | CompactEvent::DiskProgress { .. } => {}
                 CompactEvent::DiskDone { result } => {
                     let path = report
                         .wsl_disks

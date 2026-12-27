@@ -7,7 +7,6 @@ import {
   InteractionTag,
   InteractionTagPrimary,
   InteractionTagSecondary,
-  Link,
   MessageBar,
   MessageBarActions,
   MessageBarBody,
@@ -28,10 +27,13 @@ import {
   ArrowClockwise16Regular,
   Dismiss12Regular,
 } from "@fluentui/react-icons";
+import { CompactDialog } from "../../components/CompactDialog";
 import * as ipc from "../../ipc";
 import { formatBytes, shortPathLabel } from "../../lib/format";
 import type {
   CleanResult,
+  CompactEvent,
+  CompactResponse,
   Group,
   Item,
   ScanReport,
@@ -439,7 +441,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
   const [itemState, setItemState] = useState<Map<string, ItemProgress>>(
     () => new Map()
   );
-  const [compactConfirm, setCompactConfirm] = useState(false);
+  const [compactOpen, setCompactOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(
     null
   );
@@ -456,6 +458,8 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
   settingsRef.current = settings;
   const phaseRef = useRef<Phase>("idle");
   phaseRef.current = phase;
+  const reportRef = useRef<ScanReport | null>(null);
+  reportRef.current = report;
 
   const showPickError = useCallback((reason: string) => {
     setPickError(reason);
@@ -504,7 +508,6 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
 
   const runScan = useCallback(async (opts: Settings) => {
     setPhase("scanning");
-    setCompactConfirm(false);
     setStatusMessage(null);
     setItemState(new Map());
     try {
@@ -644,7 +647,6 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
 
     const prevFree = report.drive.freeBytes;
     setPhase("cleaning");
-    setCompactConfirm(false);
     setStatusMessage(null);
     const localStates = new Map<string, ItemProgress>();
     setItemState(new Map());
@@ -703,63 +705,35 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     }
   };
 
-  const handleCompact = async () => {
-    if (phase !== "idle" || !report) return;
-    if (!compactConfirm) {
-      setCompactConfirm(true);
-      return;
-    }
-
-    const prevFree = report.drive.freeBytes;
-    setCompactConfirm(false);
-    setPhase("compacting");
-    setStatusMessage(null);
-    try {
-      const res = await ipc.cleanerCompact();
-      const errors: string[] = [];
-      const okParts: string[] = [];
-
-      for (const r of res.results) {
-        if (r.error) {
-          errors.push(`${r.distro}: ${r.error}`);
-        } else {
-          const saved = Math.max(0, r.beforeBytes - r.afterBytes);
-          okParts.push(
-            `Compacted ${r.distro} from ${formatBytes(r.beforeBytes)} to ${formatBytes(r.afterBytes)}, freeing ${formatBytes(saved)}.`
-          );
-        }
-      }
-
-      setReport((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          drive: res.drive,
-          wslDisks: prev.wslDisks.map((d) => {
-            const match = res.results.find(
-              (r) => !r.error && r.distro === d.distro
-            );
-            return match ? { ...d, fileBytes: match.afterBytes } : d;
-          }),
-        };
-      });
-
-      if (errors.length > 0) {
-        setStatusMessage({
-          text: `Compact failed: ${errors.join("; ")}`,
-          kind: "err",
+  const handleCompact = useCallback(
+    async (
+      onEvent: (event: CompactEvent) => void
+    ): Promise<CompactResponse> => {
+      const prevFree = reportRef.current?.drive.freeBytes ?? null;
+      setPhase("compacting");
+      try {
+        const res = await ipc.cleanerCompact(onEvent);
+        setReport((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            drive: res.drive,
+            wslDisks: prev.wslDisks.map((d) => {
+              const match = res.results.find(
+                (r) => !r.error && r.distro === d.distro
+              );
+              return match ? { ...d, fileBytes: match.afterBytes } : d;
+            }),
+          };
         });
-      } else if (okParts.length > 0) {
-        setStatusMessage({ text: okParts.join(" "), kind: "ok" });
+        animateFreeNumber(prevFree, res.drive.freeBytes);
+        return res;
+      } finally {
+        setPhase("idle");
       }
-      scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-      animateFreeNumber(prevFree, res.drive.freeBytes);
-    } catch (err) {
-      setStatusMessage({ text: String(err), kind: "err" });
-    } finally {
-      setPhase("idle");
-    }
-  };
+    },
+    [animateFreeNumber]
+  );
 
   const handleRelaunchAdmin = async () => {
     if (phase !== "idle") return;
@@ -1270,15 +1244,6 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
               </MessageBar>
             )}
 
-            {compactConfirm && (
-              <MessageBar intent="warning">
-                <MessageBarBody>
-                  This closes every WSL window. The freed space then returns to{" "}
-                  {letter}.
-                </MessageBarBody>
-              </MessageBar>
-            )}
-
             {statusMessage && (
               <MessageBar
                 intent={
@@ -1299,22 +1264,12 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
               <Button
                 appearance="secondary"
                 disabled={busy || !compactAllowed}
-                onClick={() => void handleCompact()}
+                onClick={() => setCompactOpen(true)}
               >
                 {phase === "compacting"
                   ? "Compacting WSL disk"
-                  : compactConfirm
-                    ? "Shut down WSL and compact"
-                    : "Compact WSL disk"}
+                  : "Compact WSL disk"}
               </Button>
-              {compactConfirm && (
-                <Link
-                  disabled={busy}
-                  onClick={() => setCompactConfirm(false)}
-                >
-                  Cancel
-                </Link>
-              )}
             </div>
 
             <Button
@@ -1331,6 +1286,14 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
           </div>
         </div>
       </footer>
+
+      <CompactDialog
+        open={compactOpen}
+        disks={disks}
+        letter={letter}
+        onCompact={handleCompact}
+        onClose={() => setCompactOpen(false)}
+      />
     </div>
   );
 }

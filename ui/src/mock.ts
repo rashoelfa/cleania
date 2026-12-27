@@ -3,6 +3,7 @@ import type {
   AppInfo,
   CleanResponse,
   CleanResult,
+  CompactEvent,
   CompactResponse,
   DeleteReport,
   DeleteResult,
@@ -896,31 +897,48 @@ export async function cleaner_clean(args: {
   };
 }
 
-export async function cleaner_compact(): Promise<CompactResponse> {
+export async function cleaner_compact(args: {
+  onEvent: (event: CompactEvent) => void;
+}): Promise<CompactResponse> {
   if (mockLaunchedFromWsl) {
     throw "Open this app from Windows, not from a WSL terminal, to compact.";
   }
   if (!mockAdmin) {
     throw "Restart as administrator to compact the WSL disk.";
   }
-  await sleep(600);
+  const distro = baseSample.wslDisks[0]?.distro ?? "Ubuntu-24.04";
   const beforeBytes = mockWslDiskFileBytes;
   const afterBytes = Math.min(beforeBytes, mockWslDiskUsedBytes + 1_200_000_000);
   const saved = Math.max(0, beforeBytes - afterBytes);
+
+  args.onEvent({ type: "shuttingDownWsl", round: 1 });
+  await sleep(700);
+  args.onEvent({ type: "shuttingDownWsl", round: 2 });
+  await sleep(700);
+  args.onEvent({ type: "diskLocked", distro });
+  await sleep(350);
+  args.onEvent({ type: "diskStarted", distro });
+  await sleep(250);
+
+  for (const percent of [12, 25, 38, 50, 65, 75, 88, 100]) {
+    args.onEvent({ type: "diskProgress", distro, percent });
+    await sleep(250);
+  }
+
   mockWslDiskFileBytes = afterBytes;
   cleanerDrive = {
     ...cleanerDrive,
     freeBytes: Math.min(cleanerDrive.totalBytes, cleanerDrive.freeBytes + saved),
   };
+  const result = {
+    distro,
+    beforeBytes,
+    afterBytes,
+    error: null,
+  };
+  args.onEvent({ type: "diskDone", result });
   return {
-    results: [
-      {
-        distro: "Ubuntu-24.04",
-        beforeBytes,
-        afterBytes,
-        error: null,
-      },
-    ],
+    results: [result],
     drive: { ...cleanerDrive },
   };
 }
