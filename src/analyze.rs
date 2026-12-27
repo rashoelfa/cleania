@@ -1,4 +1,4 @@
-//! WizTree-style in-memory disk analyzer, query engine, duplicate finder, and guarded deleter.
+//! WizTree-style in-memory disk analyzer, query engine, and guarded deleter.
 
 use crate::util;
 use rayon::prelude::*;
@@ -6,7 +6,6 @@ use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::fs::{self, Metadata};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,8 +20,6 @@ const FLAG_REMOVED: u8 = 1 << 1;
 pub(crate) const PROGRESS_INTERVAL_MS: u64 = 100;
 const CANCEL_CHECK_STRIDE: usize = 256;
 const PROGRESS_FLUSH_STRIDE: usize = 4096;
-const PARTIAL_HASH_BYTES: usize = 64 * 1024;
-const HASH_BUF_BYTES: usize = 64 * 1024;
 const CANCELLED_ERR: &str = "scan cancelled";
 
 /// Progress snapshot emitted while scanning a directory tree.
@@ -102,30 +99,6 @@ pub struct ExtStat {
     pub bytes: u64,
     /// Number of matching files.
     pub files: u64,
-}
-
-/// Group of duplicate files sharing identical size and BLAKE3 digest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DupGroup {
-    /// Logical byte size of each file in the group.
-    pub size: u64,
-    /// Full BLAKE3 hex digest shared by all files in the group.
-    pub hash: String,
-    /// Duplicate files sorted by path.
-    pub files: Vec<FileView>,
-}
-
-/// Progress snapshot emitted while hashing candidate duplicate files.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DupProgress {
-    /// Candidate bytes processed so far.
-    pub done_bytes: u64,
-    /// Total candidate bytes scheduled for hashing.
-    pub total_bytes: u64,
-    /// Confirmed duplicate groups discovered so far.
-    pub groups: u64,
 }
 
 #[derive(Debug)]
@@ -235,69 +208,6 @@ impl<'a, F: Fn(&ScanProgress) + Sync> ScanReporter<'a, F> {
                 dirs: total_dirs,
                 bytes: total_bytes,
                 current: current.to_string_lossy().into_owned(),
-            };
-            (self.on_progress)(&snap);
-        }
-    }
-}
-
-struct DupReporter<'a, F> {
-    done_bytes: AtomicU64,
-    total_bytes: u64,
-    groups: AtomicU64,
-    start: Instant,
-    last_ms: AtomicU64,
-    emit_lock: Mutex<()>,
-    on_progress: &'a F,
-}
-
-impl<'a, F: Fn(&DupProgress) + Sync> DupReporter<'a, F> {
-    fn new(total_bytes: u64, on_progress: &'a F) -> Self {
-        Self {
-            done_bytes: AtomicU64::new(0),
-            total_bytes,
-            groups: AtomicU64::new(0),
-            start: Instant::now(),
-            last_ms: AtomicU64::new(0),
-            emit_lock: Mutex::new(()),
-            on_progress,
-        }
-    }
-
-    fn add_bytes(&self, delta: u64) {
-        if delta == 0 {
-            return;
-        }
-        let done =
-            (self.done_bytes.fetch_add(delta, Ordering::Relaxed) + delta).min(self.total_bytes);
-        self.maybe_emit(done, self.groups.load(Ordering::Relaxed));
-    }
-
-    fn inc_groups(&self) {
-        let groups = self.groups.fetch_add(1, Ordering::Relaxed) + 1;
-        let done = self
-            .done_bytes
-            .load(Ordering::Relaxed)
-            .min(self.total_bytes);
-        self.maybe_emit(done, groups);
-    }
-
-    fn maybe_emit(&self, done_bytes: u64, groups: u64) {
-        let elapsed_ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let prev = self.last_ms.load(Ordering::Relaxed);
-        if elapsed_ms.saturating_sub(prev) < PROGRESS_INTERVAL_MS {
-            return;
-        }
-        if self
-            .last_ms
-            .compare_exchange(prev, elapsed_ms, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-            && let Ok(_guard) = self.emit_lock.try_lock()
-        {
-            let snap = DupProgress {
-                done_bytes,
-                total_bytes: self.total_bytes,
-                groups,
             };
             (self.on_progress)(&snap);
         }
@@ -1072,231 +982,6 @@ impl Tree {
     }
 }
 
-fn hash_prefix(path: &Path, cancel: &AtomicBool) -> Result<Option<blake3::Hash>, ()> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(());
-    }
-    let Ok(mut file) = fs::File::open(path) else {
-        return Ok(None);
-    };
-    let mut buf = [0u8; PARTIAL_HASH_BYTES];
-    let mut filled = 0usize;
-    while filled < buf.len() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(());
-        }
-        match file.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Ok(None),
-        }
-    }
-    Ok(Some(blake3::hash(&buf[..filled])))
-}
-
-fn hash_full(
-    path: &Path,
-    cancel: &AtomicBool,
-    already_credited: u64,
-    reporter: &DupReporter<'_, impl Fn(&DupProgress) + Sync>,
-) -> Result<Option<blake3::Hash>, ()> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(());
-    }
-    let Ok(mut file) = fs::File::open(path) else {
-        return Ok(None);
-    };
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; HASH_BUF_BYTES];
-    let mut offset = 0u64;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(());
-        }
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                hasher.update(&buf[..n]);
-                let prev = offset;
-                offset = offset.saturating_add(n as u64);
-                let delta = offset
-                    .saturating_sub(already_credited)
-                    .saturating_sub(prev.saturating_sub(already_credited));
-                reporter.add_bytes(delta);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Ok(None),
-        }
-    }
-    Ok(Some(hasher.finalize()))
-}
-
-/// Find duplicate files under `under` with size at least `min_size` (clamped to 1).
-///
-/// Candidates are grouped by size, filtered by BLAKE3 of their first 64 KiB, then verified with a
-/// full BLAKE3 digest in parallel. Unreadable files are skipped.
-///
-/// # Errors
-///
-/// Returns `Err("scan cancelled")` if `cancel` becomes `true`.
-pub fn duplicates(
-    tree: &Tree,
-    under: NodeId,
-    min_size: u64,
-    cancel: &AtomicBool,
-    on_progress: impl Fn(&DupProgress) + Sync,
-) -> Result<Vec<DupGroup>, String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(CANCELLED_ERR.into());
-    }
-    if tree.get_live(under).is_none() {
-        return Ok(Vec::new());
-    }
-
-    let floor = min_size.max(1);
-    let mut by_size: HashMap<u64, Vec<NodeId>> = HashMap::new();
-    let mut stack = vec![under];
-
-    while let Some(id) = stack.pop() {
-        let node = &tree.nodes[id as usize];
-        if node.is_removed() {
-            continue;
-        }
-        if node.is_dir() {
-            for cid in node.child_range() {
-                if !tree.nodes[cid].is_removed() {
-                    stack.push(cid as NodeId);
-                }
-            }
-        } else if node.size >= floor {
-            by_size.entry(node.size).or_default().push(id);
-        }
-    }
-
-    let mut small_candidates: Vec<(u64, NodeId, PathBuf)> = Vec::new();
-    let mut large_candidates: Vec<(u64, NodeId, PathBuf)> = Vec::new();
-    let mut total_bytes = 0u64;
-
-    for (size, ids) in by_size {
-        if ids.len() < 2 {
-            continue;
-        }
-        for id in ids {
-            let Some(path) = tree.path(id) else {
-                continue;
-            };
-            total_bytes = total_bytes.saturating_add(size);
-            if size <= PARTIAL_HASH_BYTES as u64 {
-                small_candidates.push((size, id, path));
-            } else {
-                large_candidates.push((size, id, path));
-            }
-        }
-    }
-
-    if small_candidates.is_empty() && large_candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let reporter = DupReporter::new(total_bytes, &on_progress);
-
-    // Stage 2: partial 64 KiB BLAKE3 for files larger than 64 KiB.
-    let partial_results: Vec<Option<(u64, blake3::Hash, NodeId, PathBuf)>> = large_candidates
-        .into_par_iter()
-        .map(|(size, id, path)| {
-            let hash_opt = hash_prefix(&path, cancel)?;
-            if let Some(h) = hash_opt {
-                reporter.add_bytes(PARTIAL_HASH_BYTES as u64);
-                Ok(Some((size, h, id, path)))
-            } else {
-                reporter.add_bytes(size);
-                Ok(None)
-            }
-        })
-        .collect::<Result<Vec<_>, ()>>()
-        .map_err(|()| CANCELLED_ERR.to_string())?;
-
-    let mut by_partial: HashMap<(u64, blake3::Hash), Vec<(NodeId, PathBuf)>> = HashMap::new();
-    for item in partial_results.into_iter().flatten() {
-        by_partial
-            .entry((item.0, item.1))
-            .or_default()
-            .push((item.2, item.3));
-    }
-
-    let mut full_candidates: Vec<(u64, NodeId, PathBuf, u64)> =
-        Vec::with_capacity(small_candidates.len());
-    for (size, id, path) in small_candidates {
-        full_candidates.push((size, id, path, 0));
-    }
-    for ((size, _), entries) in by_partial {
-        if entries.len() < 2 {
-            reporter.add_bytes(size.saturating_sub(PARTIAL_HASH_BYTES as u64));
-            continue;
-        }
-        for (id, path) in entries {
-            full_candidates.push((size, id, path, PARTIAL_HASH_BYTES as u64));
-        }
-    }
-
-    // Stage 3: full BLAKE3 verification in parallel.
-    let full_groups: Mutex<HashMap<(u64, blake3::Hash), Vec<NodeId>>> = Mutex::new(HashMap::new());
-    full_candidates
-        .into_par_iter()
-        .try_for_each(|(size, id, path, credited)| -> Result<(), ()> {
-            let hash_opt = hash_full(&path, cancel, credited, &reporter)?;
-            let Some(hash) = hash_opt else {
-                reporter.add_bytes(size.saturating_sub(credited));
-                return Ok(());
-            };
-            let mut map = full_groups.lock().unwrap_or_else(|e| e.into_inner());
-            let bucket = map.entry((size, hash)).or_default();
-            bucket.push(id);
-            if bucket.len() == 2 {
-                reporter.inc_groups();
-            }
-            Ok(())
-        })
-        .map_err(|()| CANCELLED_ERR.to_string())?;
-
-    let groups_map = full_groups.into_inner().unwrap_or_else(|e| e.into_inner());
-    let mut out = Vec::new();
-    for ((size, hash), ids) in groups_map {
-        if ids.len() < 2 {
-            continue;
-        }
-        let mut files: Vec<FileView> = ids
-            .into_iter()
-            .filter_map(|id| tree.file_view(id))
-            .collect();
-        if files.len() < 2 {
-            continue;
-        }
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        out.push(DupGroup {
-            size,
-            hash: hash.to_hex().to_string(),
-            files,
-        });
-    }
-
-    out.sort_by(|a, b| {
-        let waste_a = a
-            .size
-            .saturating_mul((a.files.len() as u64).saturating_sub(1));
-        let waste_b = b
-            .size
-            .saturating_mul((b.files.len() as u64).saturating_sub(1));
-        waste_b
-            .cmp(&waste_a)
-            .then_with(|| b.size.cmp(&a.size))
-            .then_with(|| a.hash.cmp(&b.hash))
-    });
-
-    Ok(out)
-}
-
 /// Validate that a user-picked path is safe to delete.
 ///
 /// On Windows, canonicalizes the path and enforces [`util::ProtectedWin`] rules with a minimum of
@@ -1634,22 +1319,6 @@ mod tests {
                 .all(|c| c.size == 70_000)
         );
 
-        // duplicates finds both the 70_000-byte pair and the 100-byte pair, excluding same-size different files.
-        let dups = duplicates(&tree, root_id, 1, &cancel, |_| {}).expect("duplicates");
-        assert_eq!(dups.len(), 2);
-
-        assert_eq!(dups[0].size, 70_000);
-        assert_eq!(dups[0].files.len(), 2);
-        let big_dup_names: Vec<&str> = dups[0].files.iter().map(|f| f.node.name.as_str()).collect();
-        assert_eq!(big_dup_names, vec!["large_dup1.bin", "large_dup2.bin"]);
-
-        assert_eq!(dups[1].size, 100);
-        assert_eq!(dups[1].files.len(), 2);
-        let small_dup_names: Vec<&str> =
-            dups[1].files.iter().map(|f| f.node.name.as_str()).collect();
-        assert_eq!(small_dup_names, vec!["dup_a.txt", "dup_b.txt"]);
-        assert!(dups[1].files[0].path < dups[1].files[1].path);
-
         // remove() cannot remove root.
         assert_eq!(tree.remove(root_id), 0);
 
@@ -1674,7 +1343,7 @@ mod tests {
     }
 
     #[test]
-    fn test_scan_and_duplicates_cancel_and_missing_root() {
+    fn test_scan_cancel_and_missing_root() {
         let fixture = build_fixture("cancel");
 
         let cancelled = AtomicBool::new(true);
@@ -1684,10 +1353,6 @@ mod tests {
         let not_cancelled = AtomicBool::new(false);
         let missing = fixture.path().join("does_not_exist");
         assert!(scan(&missing, &not_cancelled, |_| {}).is_err());
-
-        let tree = scan(fixture.path(), &not_cancelled, |_| {}).expect("scan ok");
-        let dup_err = duplicates(&tree, tree.root(), 1, &cancelled, |_| {}).unwrap_err();
-        assert_eq!(dup_err, "scan cancelled");
     }
 
     #[test]
@@ -1759,14 +1424,5 @@ mod tests {
         assert!(json.contains("\"isDir\":false"));
         assert!(json.contains("\"hasChildren\":false"));
         assert!(json.contains("\"path\":\"/tmp/a.txt\""));
-
-        let dp = DupProgress {
-            done_bytes: 10,
-            total_bytes: 20,
-            groups: 1,
-        };
-        let dp_json = serde_json::to_string(&dp).expect("serialize DupProgress");
-        assert!(dp_json.contains("\"doneBytes\":10"));
-        assert!(dp_json.contains("\"totalBytes\":20"));
     }
 }

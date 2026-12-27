@@ -47,7 +47,6 @@ pub fn run() {
             analyzer::analyze_largest,
             analyzer::analyze_extensions,
             analyzer::analyze_search,
-            analyzer::analyze_duplicates,
             analyzer::analyze_delete,
             cleaner::cleaner_settings,
             cleaner::cleaner_save_settings,

@@ -31,23 +31,11 @@ export interface ExtStat {
   files: number;
 }
 
-export interface DupGroup {
-  size: number;
-  hash: string;
-  files: FileView[];
-}
-
 export interface ScanProgress {
   files: number;
   dirs: number;
   bytes: number;
   current: string;
-}
-
-export interface DupProgress {
-  doneBytes: number;
-  totalBytes: number;
-  groups: number;
 }
 
 export interface DeleteResult {

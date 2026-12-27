@@ -6,7 +6,7 @@
 
 **See what's filling your Windows drive, then clean it up safely.**
 
-A fast disk space analyzer, duplicate finder and junk cleaner for Windows 10 and 11, with WSL2 support.
+A fast disk space analyzer and junk cleaner for Windows 10 and 11, with WSL2 support.
 
 [![Latest release](https://img.shields.io/github/v/release/rashoelfa/cleania?label=release)](https://github.com/rashoelfa/cleania/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/rashoelfa/cleania/release.yml?branch=main&label=build)](https://github.com/rashoelfa/cleania/actions/workflows/release.yml)
@@ -26,7 +26,6 @@ A fast disk space analyzer, duplicate finder and junk cleaner for Windows 10 and
 - **Fast scanning:** As administrator on an NTFS drive, Cleania reads the Master File Table directly, like WizTree. A full `C:` scan with about 670,000 files took a few seconds on the author's machine. Without admin rights, it scans folders in parallel instead.
 - **Clear view of what uses space:** A folder tree sorted by size, a treemap colored by file type, a file types breakdown, a list of the largest files, and search.
 - **Delete from anywhere:** Tick any files or folders on the drive, not just preset junk locations, and move them to the Recycle Bin or delete them permanently.
-- **Duplicate finder:** Finds files with identical content using BLAKE3 hashes. One click selects every copy except the newest in each group.
 - **Junk cleaner:** Clears Windows temp files, crash dumps, update downloads, package caches, project build folders and Docker leftovers.
 - **WSL2 aware:** Cleans the apt cache, old logs and `/tmp` inside your distros, and compacts their `ext4.vhdx` disks so the freed space goes back to `C:`.
 - **Safe by default:** Deletions go to the Recycle Bin, and permanent delete asks you to confirm. Windows folders, Program Files, your user profile and drive roots can't be deleted.
@@ -36,17 +35,11 @@ A fast disk space analyzer, duplicate finder and junk cleaner for Windows 10 and
 <table>
   <tr>
     <td><img src="docs/screenshots/analyze-light.png" alt="Analyze view in light theme"></td>
-    <td><img src="docs/screenshots/duplicates-dark.png" alt="Duplicates view"></td>
+    <td><img src="docs/screenshots/cleaner-light.png" alt="Cleaner view"></td>
   </tr>
   <tr>
     <td align="center"><b>Analyze</b> (light theme)</td>
-    <td align="center"><b>Duplicates</b></td>
-  </tr>
-  <tr>
-    <td colspan="2"><img src="docs/screenshots/cleaner-light.png" alt="Cleaner view"></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><b>Cleaner</b></td>
+    <td align="center"><b>Cleaner</b></td>
   </tr>
 </table>
 
@@ -77,10 +70,6 @@ Scanning in Analyze also runs a Cleaner scan, so junk results are ready when you
 
 > [!TIP]
 > For the fast NTFS scan, click **Restart as administrator** at the bottom left. You also need admin rights to clean system folders and compact WSL disks.
-
-### Duplicates
-
-Set a minimum file size and click **Find duplicates**. Cleania compares files by size first, then by a hash of the first 64 KB, and finally by a full hash, so it only lists files that are truly identical. Use **Select all but newest in each group** to keep one copy of each file.
 
 ### Cleaner
 
@@ -175,7 +164,7 @@ Every push to `main` runs [GitHub Actions](.github/workflows/release.yml). It ru
 
 ## Tech stack
 
-- **Engine:** Rust, with a raw NTFS MFT reader, a parallel folder scanner and BLAKE3 hashing
+- **Engine:** Rust, with a raw NTFS MFT reader and a parallel folder scanner
 - **Desktop app:** [Tauri v2](https://v2.tauri.app/) with the updater and process plugins
 - **UI:** React 19, [Fluent UI React v9](https://react.fluentui.dev/) (Fluent 2), TanStack Virtual and Vite
 

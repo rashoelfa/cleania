@@ -75,13 +75,11 @@ export interface AnalyzerContextValue {
   loadChildren: (id: NodeId, force?: boolean) => Promise<NodeView[]>;
   registerFileViews: (files: FileView[]) => void;
   toggleSelect: (node: NodeView, path?: string) => void;
-  selectNodes: (nodes: { node: NodeView; path?: string }[]) => void;
   clearSelection: () => void;
   resolvePath: (id: NodeId) => Promise<string>;
   requestDelete: (ids: NodeId[], permanent: boolean) => Promise<void>;
   confirmDelete: () => Promise<DeleteReport | null>;
   cancelDelete: () => void;
-  lastDeleteReport: DeleteReport | null;
 }
 
 const AnalyzerContext = createContext<AnalyzerContextValue | null>(null);
@@ -135,8 +133,6 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
     null
   );
   const [deleting, setDeleting] = useState(false);
-  const [lastDeleteReport, setLastDeleteReport] =
-    useState<DeleteReport | null>(null);
 
   const childrenCacheRef = useRef(childrenCache);
   childrenCacheRef.current = childrenCache;
@@ -395,29 +391,6 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
     });
   }, []);
 
-  const selectNodes = useCallback(
-    (entries: { node: NodeView; path?: string }[]) => {
-      setNodesById((prev) => {
-        const next = new Map(prev);
-        for (const e of entries) next.set(e.node.id, e.node);
-        return next;
-      });
-      setPathById((prev) => {
-        const next = new Map(prev);
-        for (const e of entries) {
-          if (e.path) next.set(e.node.id, e.path);
-        }
-        return next;
-      });
-      setSelection((prev) => {
-        const next = new Map(prev);
-        for (const e of entries) next.set(e.node.id, e.node);
-        return next;
-      });
-    },
-    []
-  );
-
   const clearSelection = useCallback(() => {
     setSelection(new Map());
   }, []);
@@ -460,7 +433,6 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
     try {
       const ids = pendingDelete.items.map((it) => it.id);
       const report = await ipc.analyzeDelete(ids, pendingDelete.permanent);
-      setLastDeleteReport(report);
 
       const deletedIds = new Set<NodeId>();
       let succeeded = 0;
@@ -628,13 +600,11 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       loadChildren,
       registerFileViews,
       toggleSelect,
-      selectNodes,
       clearSelection,
       resolvePath,
       requestDelete,
       confirmDelete,
       cancelDelete,
-      lastDeleteReport,
     }),
     [
       drives,
@@ -666,13 +636,11 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       loadChildren,
       registerFileViews,
       toggleSelect,
-      selectNodes,
       clearSelection,
       resolvePath,
       requestDelete,
       confirmDelete,
       cancelDelete,
-      lastDeleteReport,
     ]
   );
 

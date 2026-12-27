@@ -7,8 +7,6 @@ import type {
   CompactResponse,
   DeleteReport,
   DriveView,
-  DupGroup,
-  DupProgress,
   ExtStat,
   FileView,
   ItemEvent,
@@ -145,23 +143,6 @@ export async function analyzeSearch(
     return (await getMock()).analyze_search({ id, query, limit });
   }
   return invoke<FileView[]>("analyze_search", { id, query, limit });
-}
-
-export async function analyzeDuplicates(
-  id: NodeId,
-  minSize: number,
-  onProgress: (p: DupProgress) => void
-): Promise<DupGroup[]> {
-  if (!isTauriHost()) {
-    return (await getMock()).analyze_duplicates({ id, minSize, onProgress });
-  }
-  const channel = new Channel<DupProgress>();
-  channel.onmessage = onProgress;
-  return invoke<DupGroup[]>("analyze_duplicates", {
-    id,
-    minSize: Math.round(minSize),
-    onProgress: channel,
-  });
 }
 
 export async function analyzeDelete(

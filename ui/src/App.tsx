@@ -26,8 +26,6 @@ import {
 import {
   Broom20Filled,
   Broom20Regular,
-  CopySelect20Filled,
-  CopySelect20Regular,
   HardDrive20Filled,
   HardDrive20Regular,
   Settings20Filled,
@@ -42,7 +40,6 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import * as ipc from "./ipc";
 import { AnalyzePage } from "./pages/Analyze/AnalyzePage";
 import { CleanerPage } from "./pages/Cleaner/CleanerPage";
-import { DuplicatesPage } from "./pages/Duplicates/DuplicatesPage";
 import {
   SettingsPage,
   type ThemePreference,
@@ -54,7 +51,7 @@ import {
 } from "./state/AnalyzerContext";
 import type { AppInfo } from "./types";
 
-type NavPage = "analyze" | "duplicates" | "cleaner" | "settings";
+type NavPage = "analyze" | "cleaner" | "settings";
 
 const THEME_KEY = "cleania.theme";
 
@@ -72,7 +69,6 @@ const cleaniaDarkTheme: Theme = {
 };
 
 const AnalyzeIcon = bundleIcon(HardDrive20Filled, HardDrive20Regular);
-const DuplicatesIcon = bundleIcon(CopySelect20Filled, CopySelect20Regular);
 const CleanerIcon = bundleIcon(Broom20Filled, Broom20Regular);
 const SettingsIcon = bundleIcon(Settings20Filled, Settings20Regular);
 
@@ -318,16 +314,6 @@ function ShellInner({
             Analyze
           </NavItem>
           <NavItem
-            value="duplicates"
-            icon={<DuplicatesIcon />}
-            className={mergeClasses(
-              styles.navItem,
-              page === "duplicates" && styles.navItemSelected
-            )}
-          >
-            Duplicates
-          </NavItem>
-          <NavItem
             value="cleaner"
             icon={<CleanerIcon />}
             className={mergeClasses(
@@ -385,18 +371,6 @@ function ShellInner({
           )}
         >
           <AnalyzePage isDark={isDark} onToast={onToast} />
-        </div>
-
-        <div
-          className={mergeClasses(
-            styles.pageSlot,
-            page !== "duplicates" && styles.hidden
-          )}
-        >
-          <DuplicatesPage
-            onGoAnalyze={() => selectPage("analyze")}
-            onToast={onToast}
-          />
         </div>
 
         {(cleanerVisited || scanCount > 0) && (

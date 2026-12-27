@@ -9,8 +9,6 @@ import type {
   DeleteResult,
   DriveInfo,
   DriveView,
-  DupGroup,
-  DupProgress,
   ExtStat,
   FileView,
   Group,
@@ -35,7 +33,6 @@ interface InternalNode {
   dirs: number;
   modified: number;
   ext: string;
-  hash: string | null; // non-null for seeded duplicate groups
   children: NodeId[];
 }
 
@@ -136,7 +133,6 @@ function buildMockTree(rootPath: string): InternalNode {
       dirs: 0,
       modified: randDate(90),
       ext: "",
-      hash: null,
       children: [],
     };
     nodes.set(id, node);
@@ -148,8 +144,7 @@ function buildMockTree(rootPath: string): InternalNode {
     parentId: NodeId,
     name: string,
     size: number,
-    modified?: number,
-    hash: string | null = null
+    modified?: number
   ): InternalNode {
     const id = nextId++;
     const parent = nodes.get(parentId)!;
@@ -164,7 +159,6 @@ function buildMockTree(rootPath: string): InternalNode {
       dirs: 0,
       modified: modified ?? randDate(365),
       ext: getExt(name),
-      hash,
       children: [],
     };
     nodes.set(id, node);
@@ -186,20 +180,20 @@ function buildMockTree(rootPath: string): InternalNode {
   const movies = addDir(videos.id, "Movies");
   const editing = addDir(videos.id, "Editing");
 
-  const dupVideo1Size = Math.round(2.4 * GB);
-  const dupVideo2Size = Math.round(1.65 * GB);
-  const dupIsoSize = Math.round(4.7 * GB);
-  const dupArchiveSize = Math.round(890 * MB);
-  const dupDatasetSize = Math.round(420 * MB);
-  const dupInstallerSize = Math.round(245 * MB);
+  const video1Size = Math.round(2.4 * GB);
+  const video2Size = Math.round(1.65 * GB);
+  const isoSize = Math.round(4.7 * GB);
+  const archiveSize = Math.round(890 * MB);
+  const datasetSize = Math.round(420 * MB);
+  const installerSize = Math.round(245 * MB);
 
   addFile(movies.id, "Documentary_4K_Master.mkv", Math.round(14.8 * GB), now - 12 * DAY);
   addFile(movies.id, "Concert_Live_2025.mkv", Math.round(11.2 * GB), now - 35 * DAY);
   addFile(movies.id, "ShortFilm_ColorGraded.mp4", Math.round(6.4 * GB), now - 18 * DAY);
-  addFile(movies.id, "Trip_Kyoto_2025.mp4", dupVideo1Size, now - 5 * DAY, "h_kyoto_2025");
+  addFile(movies.id, "Trip_Kyoto_2025.mp4", video1Size, now - 5 * DAY);
   addFile(captures.id, "Gameplay_Session_01.mp4", Math.round(4.9 * GB), now - 3 * DAY);
   addFile(captures.id, "Gameplay_Session_02.mp4", Math.round(3.8 * GB), now - 7 * DAY);
-  addFile(captures.id, "ScreenRec_Demo_Final.mp4", dupVideo2Size, now - 2 * DAY, "h_demo_final");
+  addFile(captures.id, "ScreenRec_Demo_Final.mp4", video2Size, now - 2 * DAY);
   addFile(editing.id, "Broll_Raw_01.mov", Math.round(5.1 * GB), now - 21 * DAY);
   addFile(editing.id, "Broll_Raw_02.mov", Math.round(3.2 * GB), now - 22 * DAY);
   for (let i = 1; i <= 36; i += 1) {
@@ -280,36 +274,36 @@ function buildMockTree(rootPath: string): InternalNode {
     }
   }
 
-  // Downloads (~22 GB + duplicates)
+  // Downloads (~22 GB)
   const downloads = addDir(me.id, "Downloads");
-  addFile(downloads.id, "ubuntu-24.04.2-desktop-amd64.iso", dupIsoSize, now - 40 * DAY, "h_ubuntu_iso");
+  addFile(downloads.id, "ubuntu-24.04.2-desktop-amd64.iso", isoSize, now - 40 * DAY);
   addFile(downloads.id, "Win11_24H2_English_x64.iso", Math.round(5.4 * GB), now - 85 * DAY);
-  addFile(downloads.id, "Trip_Kyoto_2025 (1).mp4", dupVideo1Size, now - 14 * DAY, "h_kyoto_2025");
-  addFile(downloads.id, "ScreenRec_Demo_Final_copy.mp4", dupVideo2Size, now - 10 * DAY, "h_demo_final");
-  addFile(downloads.id, "assets_bundle_v3.zip", dupArchiveSize, now - 19 * DAY, "h_assets_v3");
-  addFile(downloads.id, "training_dataset_2025.tar.gz", dupDatasetSize, now - 25 * DAY, "h_dataset");
-  addFile(downloads.id, "Setup_Studio_2025.exe", dupInstallerSize, now - 30 * DAY, "h_setup_studio");
+  addFile(downloads.id, "Trip_Kyoto_2025 (1).mp4", video1Size, now - 14 * DAY);
+  addFile(downloads.id, "ScreenRec_Demo_Final_copy.mp4", video2Size, now - 10 * DAY);
+  addFile(downloads.id, "assets_bundle_v3.zip", archiveSize, now - 19 * DAY);
+  addFile(downloads.id, "training_dataset_2025.tar.gz", datasetSize, now - 25 * DAY);
+  addFile(downloads.id, "Setup_Studio_2025.exe", installerSize, now - 30 * DAY);
   for (let i = 1; i <= 80; i += 1) {
     const ext = ["zip", "pdf", "exe", "msi", "7z", "png"][i % 6];
     addFile(downloads.id, `download_${i}.${ext}`, Math.round((2 + rng() * 85) * MB));
   }
 
-  // Backups (seeded duplicates so Duplicates page has multi-copy groups)
+  // Backups
   const backups = addDir(me.id, "Backups");
-  addFile(backups.id, "ubuntu-24.04.2-desktop-amd64.iso", dupIsoSize, now - 90 * DAY, "h_ubuntu_iso");
-  addFile(backups.id, "Trip_Kyoto_2025_backup.mp4", dupVideo1Size, now - 28 * DAY, "h_kyoto_2025");
-  addFile(backups.id, "Trip_Kyoto_2025_archive.mp4", dupVideo1Size, now - 45 * DAY, "h_kyoto_2025");
-  addFile(backups.id, "ScreenRec_Demo_Final.mp4", dupVideo2Size, now - 16 * DAY, "h_demo_final");
-  addFile(backups.id, "assets_bundle_v3.zip", dupArchiveSize, now - 52 * DAY, "h_assets_v3");
-  addFile(backups.id, "training_dataset_2025.tar.gz", dupDatasetSize, now - 60 * DAY, "h_dataset");
-  addFile(backups.id, "Setup_Studio_2025.exe", dupInstallerSize, now - 75 * DAY, "h_setup_studio");
+  addFile(backups.id, "ubuntu-24.04.2-desktop-amd64.iso", isoSize, now - 90 * DAY);
+  addFile(backups.id, "Trip_Kyoto_2025_backup.mp4", video1Size, now - 28 * DAY);
+  addFile(backups.id, "Trip_Kyoto_2025_archive.mp4", video1Size, now - 45 * DAY);
+  addFile(backups.id, "ScreenRec_Demo_Final.mp4", video2Size, now - 16 * DAY);
+  addFile(backups.id, "assets_bundle_v3.zip", archiveSize, now - 52 * DAY);
+  addFile(backups.id, "training_dataset_2025.tar.gz", datasetSize, now - 60 * DAY);
+  addFile(backups.id, "Setup_Studio_2025.exe", installerSize, now - 75 * DAY);
   for (let i = 1; i <= 25; i += 1) {
     addFile(backups.id, `snapshot_${i}.7z`, Math.round((60 + rng() * 180) * MB));
   }
 
   // Documents, Pictures, Music
   const documents = addDir(me.id, "Documents");
-  addFile(documents.id, "assets_bundle_v3.zip", dupArchiveSize, now - 4 * DAY, "h_assets_v3");
+  addFile(documents.id, "assets_bundle_v3.zip", archiveSize, now - 4 * DAY);
   for (let i = 1; i <= 140; i += 1) {
     const ext = ["pdf", "docx", "xlsx", "pptx", "md", "txt"][i % 6];
     addFile(documents.id, `doc_${String(i).padStart(3, "0")}.${ext}`, Math.round((0.1 + rng() * 14) * MB));
@@ -624,54 +618,6 @@ export async function analyze_search(args: {
   }
   matches.sort((a, b) => b.size - a.size);
   return matches.slice(0, args.limit).map(toFileView);
-}
-
-export async function analyze_duplicates(args: {
-  id: NodeId;
-  minSize: number;
-  onProgress: (p: DupProgress) => void;
-}): Promise<DupGroup[]> {
-  const token = ++cancelToken;
-  const all: InternalNode[] = [];
-  collectFiles(args.id, all);
-  const eligible = all.filter((f) => f.size >= args.minSize);
-  const totalBytes = eligible.reduce((s, f) => s + f.size, 0);
-
-  const byHash = new Map<string, InternalNode[]>();
-  for (const f of eligible) {
-    if (!f.hash) continue;
-    const list = byHash.get(f.hash) ?? [];
-    list.push(f);
-    byHash.set(f.hash, list);
-  }
-
-  const groups: DupGroup[] = [];
-  for (const [hash, files] of byHash.entries()) {
-    if (files.length >= 2) {
-      files.sort((a, b) => b.modified - a.modified);
-      groups.push({
-        size: files[0].size,
-        hash,
-        files: files.map(toFileView),
-      });
-    }
-  }
-  groups.sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1));
-
-  const steps = 10;
-  for (let i = 1; i <= steps; i += 1) {
-    if (token !== cancelToken) {
-      throw "scan cancelled";
-    }
-    args.onProgress({
-      doneBytes: Math.round((totalBytes * i) / steps),
-      totalBytes,
-      groups: Math.min(groups.length, Math.round((groups.length * i) / steps)),
-    });
-    await sleep(60);
-  }
-
-  return groups;
 }
 
 function isProtectedPath(path: string): boolean {

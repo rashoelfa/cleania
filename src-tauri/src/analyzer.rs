@@ -1,7 +1,6 @@
 use crate::state::BusyGuard;
 use cleania::analyze::{
-    self, DupGroup, DupProgress, ExtStat, FileView, NodeId, NodeView, ScanProgress, Tree,
-    TreemapNode,
+    self, ExtStat, FileView, NodeId, NodeView, ScanProgress, Tree, TreemapNode,
 };
 use cleania::{util, wsl};
 use serde::Serialize;
@@ -153,7 +152,7 @@ pub async fn analyze_scan(
     .map_err(|e| format!("Task failed: {e}"))?
 }
 
-/// Signal the active analyzer scan or duplicate search to stop.
+/// Signal the active analyzer scan to stop.
 #[tauri::command]
 pub fn analyze_cancel(state: State<'_, AnalyzerState>) -> Result<(), String> {
     state.cancel.store(true, Ordering::Relaxed);
@@ -226,35 +225,6 @@ pub async fn analyze_search(
     state: State<'_, AnalyzerState>,
 ) -> Result<Vec<FileView>, String> {
     with_tree(&state, move |t| Ok(t.search(id, &query, limit))).await
-}
-
-/// Find duplicate files under `id` at or above `min_size` bytes.
-#[tauri::command]
-pub async fn analyze_duplicates(
-    id: NodeId,
-    min_size: u64,
-    on_progress: Channel<DupProgress>,
-    state: State<'_, AnalyzerState>,
-) -> Result<Vec<DupGroup>, String> {
-    let guard = BusyGuard::try_acquire(&state.busy)?;
-    state.cancel.store(false, Ordering::Relaxed);
-    let tree_lock = Arc::clone(&state.tree);
-    let cancel = Arc::clone(&state.cancel);
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
-        let lock = tree_lock
-            .read()
-            .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
-        let tree = lock
-            .as_ref()
-            .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
-        analyze::duplicates(tree, id, min_size, &cancel, |p| {
-            let _ = on_progress.send(p.clone());
-        })
-    })
-    .await
-    .map_err(|e| format!("Task failed: {e}"))?
 }
 
 /// Delete selected nodes from disk (Recycle Bin or permanent) and update the active tree.
