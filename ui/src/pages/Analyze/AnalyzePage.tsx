@@ -40,7 +40,11 @@ import {
 import { SelectionBar } from "../../components/SelectionBar";
 import * as ipc from "../../ipc";
 import { formatBytes, formatCount, truncateMiddle } from "../../lib/format";
-import { useAnalyzer, type ToastNotice } from "../../state/AnalyzerContext";
+import {
+  buildPathFromAncestors,
+  useAnalyzer,
+  type ToastNotice,
+} from "../../state/AnalyzerContext";
 import { Treemap } from "../../treemap/Treemap";
 import type { DriveView, NodeId, NodeView } from "../../types";
 import { SidePane } from "./SidePane";
@@ -330,6 +334,7 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
     cancelScan,
     zoomTo,
     clearSelection,
+    registerFileViews,
     requestDelete,
   } = useAnalyzer();
 
@@ -419,6 +424,25 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
     },
     []
   );
+
+  const handleTreemapContextMenu = async (
+    id: NodeId,
+    x: number,
+    y: number
+  ) => {
+    try {
+      // The tree may not have loaded this node yet; delete needs its name and size.
+      // The path comes from the node too: right after a zoom the drawn paths are stale.
+      const chain = await ipc.analyzeAncestors(id);
+      const node = chain.at(-1);
+      if (!node) return;
+      const path = buildPathFromAncestors(chain);
+      registerFileViews([{ ...node, path }]);
+      handleContextMenu(node, path, x, y);
+    } catch (err) {
+      onToast({ intent: "error", title: String(err) });
+    }
+  };
 
   const selectedDrive = drives.find((d) => d.path === selectedDrivePath);
 
@@ -721,6 +745,9 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
                 deletedIds={deletedIds}
                 onSelectNode={(id) => setRevealNodeId(id)}
                 onZoomDir={(id) => void zoomTo(id)}
+                onContextMenu={(id, x, y) =>
+                  void handleTreemapContextMenu(id, x, y)
+                }
               />
             </div>
           </div>

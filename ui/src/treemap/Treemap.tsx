@@ -92,6 +92,7 @@ export interface TreemapProps {
   deletedIds: ReadonlySet<NodeId>;
   onSelectNode: (id: NodeId) => void;
   onZoomDir: (id: NodeId) => void;
+  onContextMenu: (id: NodeId, x: number, y: number) => void;
 }
 
 export function Treemap({
@@ -104,6 +105,7 @@ export function Treemap({
   deletedIds,
   onSelectNode,
   onZoomDir,
+  onContextMenu,
 }: TreemapProps) {
   const styles = useStyles();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -295,6 +297,26 @@ export function Treemap({
     }
   };
 
+  const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    // Always suppress the webview's own "Save image as" menu for the canvas.
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const hit = hitTestTreemap(
+      rectsRef.current,
+      e.clientX - rect.left,
+      e.clientY - rect.top
+    );
+    if (
+      !hit ||
+      hit.node.id === zoomId ||
+      markedDeletedRef.current.has(hit.node.id)
+    ) {
+      return;
+    }
+    setTooltip(null);
+    onContextMenu(hit.node.id, e.clientX, e.clientY);
+  };
+
   // Position tooltip inside container bounds
   let tipLeft = 0;
   let tipTop = 0;
@@ -315,6 +337,7 @@ export function Treemap({
         onMouseLeave={handleMouseLeave}
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
+        onContextMenu={handleContextMenu}
       />
       {!tree && <div className={styles.empty}>No treemap data</div>}
       {tooltip && (

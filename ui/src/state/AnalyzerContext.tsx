@@ -91,7 +91,7 @@ export interface AnalyzerProviderProps {
   onToast: (toast: ToastNotice) => void;
 }
 
-function buildPathFromAncestors(chain: NodeView[]): string {
+export function buildPathFromAncestors(chain: NodeView[]): string {
   if (chain.length === 0) return "";
   let p = chain[0].name;
   for (let i = 1; i < chain.length; i += 1) {
@@ -429,6 +429,14 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       for (const id of ids) {
         const node = nodesByIdRef.current.get(id);
         const path = await resolvePath(id);
+        if (!parentByIdRef.current.has(id)) {
+          // Deleted rows are drawn under their parent, which the tree may not have loaded.
+          const chain = await ipc.analyzeAncestors(id).catch(() => []);
+          const parentId = chain.at(-2)?.id;
+          if (parentId !== undefined) {
+            setParentById((prev) => new Map(prev).set(id, parentId));
+          }
+        }
         items.push({
           id,
           name: node?.name ?? path,

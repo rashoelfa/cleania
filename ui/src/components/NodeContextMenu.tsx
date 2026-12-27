@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useMemo } from "react";
 import {
   Menu,
   MenuDivider,
@@ -7,7 +7,6 @@ import {
   MenuPopover,
   makeStyles,
   tokens,
-  type PositioningImperativeRef,
 } from "@fluentui/react-components";
 import {
   Copy16Regular,
@@ -56,15 +55,13 @@ export function NodeContextMenu({
   onDeletePermanent,
 }: NodeContextMenuProps) {
   const styles = useStyles();
-  const positioningRef = useRef<PositioningImperativeRef>(null);
-
-  useEffect(() => {
-    if (!state) return;
-    const { x, y } = state;
-    positioningRef.current?.setTarget({
-      getBoundingClientRect: () => new DOMRect(x, y, 0, 0),
-    });
-  }, [state]);
+  const target = useMemo(
+    () =>
+      state && {
+        getBoundingClientRect: () => new DOMRect(state.x, state.y, 0, 0),
+      },
+    [state]
+  );
 
   if (!state) return null;
 
@@ -74,7 +71,7 @@ export function NodeContextMenu({
       onOpenChange={(_ev, data) => {
         if (!data.open) onClose();
       }}
-      positioning={{ positioningRef, position: "below", align: "start" }}
+      positioning={{ target, position: "below", align: "start" }}
     >
       <MenuPopover>
         <MenuList>
