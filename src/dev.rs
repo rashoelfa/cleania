@@ -117,20 +117,23 @@ fn revalidate_wsl(
     }
 }
 
-pub fn scan_paths(targets: &[Target]) -> (Vec<Item>, Vec<String>) {
+pub fn scan_paths(targets: &[Target], tick: &(dyn Fn(f64) + Sync)) -> (Vec<Item>, Vec<String>) {
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut seen = HashSet::new();
+    let step = 1.0 / targets.len().max(1) as f64;
 
     for target in targets {
         match target {
             Target::Win(path) => {
                 let loc = path.to_string_lossy().into_owned();
                 if !seen.insert(loc.clone()) {
+                    tick(step);
                     continue;
                 }
                 let Ok(meta) = fs::symlink_metadata(path) else {
                     errors.push(format!("{loc}: not found"));
+                    tick(step);
                     continue;
                 };
                 let is_bundle = meta.is_dir()
@@ -168,6 +171,7 @@ pub fn scan_paths(targets: &[Target]) -> (Vec<Item>, Vec<String>) {
             Target::Wsl { distro, path } => {
                 let loc = format!("wsl:{distro}:{path}");
                 if !seen.insert(loc.clone()) {
+                    tick(step);
                     continue;
                 }
                 let script = format!("{WSL_RECHECK}\ndu -sb -- \"$1\" 2>/dev/null | cut -f1");
@@ -205,6 +209,7 @@ pub fn scan_paths(targets: &[Target]) -> (Vec<Item>, Vec<String>) {
                 }
             }
         }
+        tick(step);
     }
     (items, errors)
 }
@@ -310,14 +315,19 @@ fn is_tool_dir(path: &Path) -> bool {
     })
 }
 
-pub fn scan_dev(roots: &[Target]) -> (Vec<Item>, Vec<String>) {
+pub fn scan_dev(roots: &[Target], tick: &(dyn Fn(f64) + Sync)) -> (Vec<Item>, Vec<String>) {
+    let step = 1.0 / roots.len().max(1) as f64;
     let results: Vec<(Vec<Item>, Vec<String>)> = thread::scope(|s| {
         let handles: Vec<_> = roots
             .iter()
             .map(|root| {
-                s.spawn(move || match root {
-                    Target::Win(path) => scan_dev_win(path),
-                    Target::Wsl { distro, path } => scan_dev_wsl(distro, path),
+                s.spawn(move || {
+                    let res = match root {
+                        Target::Win(path) => scan_dev_win(path),
+                        Target::Wsl { distro, path } => scan_dev_wsl(distro, path),
+                    };
+                    tick(step);
+                    res
                 })
             })
             .collect();
@@ -528,16 +538,21 @@ pub fn clean_dev_item(
     }
 }
 
-pub fn scan_caches(distros: &[Distro], include_windows: bool) -> (Vec<Item>, Vec<String>) {
+pub fn scan_caches(
+    distros: &[Distro],
+    include_windows: bool,
+    tick: &(dyn Fn(f64) + Sync),
+) -> (Vec<Item>, Vec<String>) {
     let (win_items, (wsl_items, errors)) = thread::scope(|s| {
         let h_win = s.spawn(|| {
             if include_windows {
-                scan_win_caches()
+                scan_win_caches(tick)
             } else {
+                tick(0.5);
                 Vec::new()
             }
         });
-        let h_wsl = s.spawn(|| scan_wsl_caches(distros));
+        let h_wsl = s.spawn(|| scan_wsl_caches(distros, tick));
         (h_win.join().unwrap(), h_wsl.join().unwrap())
     });
     let mut items = win_items;
@@ -546,7 +561,7 @@ pub fn scan_caches(distros: &[Distro], include_windows: bool) -> (Vec<Item>, Vec
     (items, errors)
 }
 
-fn scan_win_caches() -> Vec<Item> {
+fn scan_win_caches(tick: &(dyn Fn(f64) + Sync)) -> Vec<Item> {
     struct Spec {
         id: &'static str,
         title: &'static str,
@@ -600,12 +615,18 @@ fn scan_win_caches() -> Vec<Item> {
         }
     }
 
+    if specs.is_empty() {
+        tick(0.5);
+        return Vec::new();
+    }
+    let step = 0.5 / specs.len() as f64;
     thread::scope(|s| {
         let handles: Vec<_> = specs
             .into_iter()
             .map(|sp| {
                 s.spawn(move || {
                     let bytes = dir_size(&sp.path);
+                    tick(step);
                     Item {
                         id: sp.id.into(),
                         title: sp.title.into(),
@@ -629,12 +650,13 @@ fn wsl_cache_selected(key: &str) -> bool {
         .is_none_or(|name| matches!(name, "pip" | "pnpm" | "uv"))
 }
 
-fn scan_wsl_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
+fn scan_wsl_caches(distros: &[Distro], tick: &(dyn Fn(f64) + Sync)) -> (Vec<Item>, Vec<String>) {
     let targets: Vec<&Distro> = distros
         .iter()
         .filter(|d| !d.name.starts_with("docker-desktop"))
         .collect();
     if targets.is_empty() {
+        tick(0.5);
         return (Vec::new(), Vec::new());
     }
     let script = "\
@@ -679,15 +701,15 @@ fn scan_wsl_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
         fi\n\
         true";
 
+    let step = 0.5 / targets.len() as f64;
     let results: Vec<(&str, crate::util::CmdResult)> = thread::scope(|s| {
         let handles: Vec<_> = targets
             .iter()
             .map(|d| {
                 s.spawn(move || {
-                    (
-                        d.name.as_str(),
-                        run_cmd("wsl.exe", &["-d", &d.name, "-e", "sh", "-c", script]),
-                    )
+                    let res = run_cmd("wsl.exe", &["-d", &d.name, "-e", "sh", "-c", script]);
+                    tick(step);
+                    (d.name.as_str(), res)
                 })
             })
             .collect();
@@ -911,30 +933,38 @@ fn parse_docker_reclaimed(out: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn scan_docker(distros: &[Distro], include_windows: bool) -> (Vec<Item>, Vec<String>) {
+pub fn scan_docker(
+    distros: &[Distro],
+    include_windows: bool,
+    tick: &(dyn Fn(f64) + Sync),
+) -> (Vec<Item>, Vec<String>) {
     let wsl_targets: Vec<&Distro> = distros
         .iter()
         .filter(|d| !d.name.starts_with("docker-desktop"))
         .collect();
+    let step = 1.0 / (wsl_targets.len() as f64 + f64::from(include_windows)).max(1.0);
 
     let (win_res, wsl_res) = thread::scope(|s| {
         let h_win = s.spawn(|| {
-            include_windows.then(|| {
+            let res = include_windows.then(|| {
                 run_cmd(
                     "docker.exe",
                     &["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"],
                 )
-            })
+            });
+            if include_windows {
+                tick(step);
+            }
+            res
         });
         let h_wsl: Vec<_> = wsl_targets
             .iter()
             .map(|d| {
                 s.spawn(move || {
                     let cmd = "command -v docker >/dev/null 2>&1 || { echo '__NO_DOCKER__'; exit 0; }; docker system df --format '{{.Type}}\t{{.Reclaimable}}'";
-                    (
-                        d.name.as_str(),
-                        run_cmd("wsl.exe", &["-d", &d.name, "-e", "sh", "-c", cmd]),
-                    )
+                    let res = run_cmd("wsl.exe", &["-d", &d.name, "-e", "sh", "-c", cmd]);
+                    tick(step);
+                    (d.name.as_str(), res)
                 })
             })
             .collect();

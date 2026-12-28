@@ -120,6 +120,7 @@ pub async fn cleaner_save_settings(settings: Settings) -> Result<(), String> {
 #[tauri::command]
 pub async fn cleaner_scan(
     options: ScanOptions,
+    on_progress: Channel<u8>,
     state: State<'_, CleanerState>,
 ) -> Result<ScanReport, String> {
     let guard = BusyGuard::try_acquire(&state.busy)?;
@@ -127,7 +128,9 @@ pub async fn cleaner_scan(
 
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        let report = engine::scan(&options);
+        let report = engine::scan(&options, |p| {
+            let _ = on_progress.send(p);
+        });
         let mut lock = last_report
             .lock()
             .map_err(|_| "Cleaner state lock poisoned.".to_string())?;

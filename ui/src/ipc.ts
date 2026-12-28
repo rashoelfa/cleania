@@ -188,9 +188,16 @@ export async function cleanerSaveSettings(settings: Settings): Promise<void> {
   return invoke<void>("cleaner_save_settings", { settings });
 }
 
-export async function cleanerScan(options: ScanOptions): Promise<ScanReport> {
-  if (!isTauriHost()) return (await getMock()).cleaner_scan({ options });
-  return invoke<ScanReport>("cleaner_scan", { options });
+export async function cleanerScan(
+  options: ScanOptions,
+  onProgress: (percent: number) => void
+): Promise<ScanReport> {
+  if (!isTauriHost()) {
+    return (await getMock()).cleaner_scan({ options, onProgress });
+  }
+  const channel = new Channel<number>();
+  channel.onmessage = onProgress;
+  return invoke<ScanReport>("cleaner_scan", { options, onProgress: channel });
 }
 
 export async function cleanerClean(

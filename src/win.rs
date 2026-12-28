@@ -422,15 +422,21 @@ fn resolve_targets() -> Vec<WinTargetSpec> {
     expand_targets(&env_bases(), Some(&prot))
 }
 
-pub fn scan_items() -> Vec<(&'static str, Item)> {
+pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
     let targets = resolve_targets();
+    let step = 1.0 / (targets.len() as f64 + 1.0);
     let (mut items, rb_bytes) = thread::scope(|s| {
-        let rb_handle = s.spawn(recycle_bin_size);
+        let rb_handle = s.spawn(|| {
+            let b = recycle_bin_size();
+            tick(step);
+            b
+        });
         let handles: Vec<_> = targets
             .into_iter()
             .map(|t| {
                 s.spawn(move || {
                     let bytes: u64 = t.dirs.iter().map(|d| dir_size(d)).sum();
+                    tick(step);
                     (
                         t.group,
                         Item {

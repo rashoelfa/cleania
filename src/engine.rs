@@ -2,6 +2,7 @@ use crate::util::{Target, build_protected_win, target_display, validate_one};
 use crate::{dev, win, wsl};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::thread;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,8 +168,52 @@ pub fn validate_target(raw: &str, for_dev: bool) -> Result<String, String> {
     Ok(target_display(&target))
 }
 
-pub fn scan(opts: &ScanOptions) -> ScanReport {
-    scan_inner(opts, None, None)
+struct ProgressTracker<'a, F> {
+    total: f64,
+    state: Mutex<(f64, u8)>,
+    on_progress: &'a F,
+}
+
+impl<'a, F: Fn(u8) + Sync> ProgressTracker<'a, F> {
+    fn new(total: f64, on_progress: &'a F) -> Self {
+        Self {
+            total: total.max(1.0),
+            state: Mutex::new((0.0, 0)),
+            on_progress,
+        }
+    }
+
+    fn tick(&self, frac: f64) {
+        let mut guard = self.state.lock().unwrap();
+        guard.0 = (guard.0 + frac).min(self.total);
+        let pct = ((guard.0 / self.total) * 100.0).floor().clamp(0.0, 99.0) as u8;
+        if pct > guard.1 {
+            guard.1 = pct;
+            (self.on_progress)(pct);
+        }
+    }
+
+    fn run_unit<R>(&self, f: impl FnOnce(&(dyn Fn(f64) + Sync)) -> R) -> R {
+        let ticked = Mutex::new(0.0f64);
+        let unit_tick = |frac: f64| {
+            let mut sum = ticked.lock().unwrap();
+            let clamped = frac.max(0.0).min((1.0 - *sum).max(0.0));
+            *sum += clamped;
+            if clamped > 0.0 {
+                self.tick(clamped);
+            }
+        };
+        let out = f(&unit_tick);
+        let rem = (1.0 - *ticked.lock().unwrap()).max(0.0);
+        if rem > 0.0 {
+            self.tick(rem);
+        }
+        out
+    }
+}
+
+pub fn scan(opts: &ScanOptions, on_progress: impl Fn(u8) + Sync) -> ScanReport {
+    scan_inner(opts, None, None, &on_progress)
 }
 
 pub fn scan_with_validated(
@@ -176,13 +221,14 @@ pub fn scan_with_validated(
     distros: Option<&[wsl::Distro]>,
     validated: ValidatedTargets,
 ) -> ScanReport {
-    scan_inner(opts, distros, Some(validated))
+    scan_inner(opts, distros, Some(validated), &|_| {})
 }
 
 fn scan_inner(
     opts: &ScanOptions,
     known_distros: Option<&[wsl::Distro]>,
     validated: Option<ValidatedTargets>,
+    on_progress: &(impl Fn(u8) + Sync),
 ) -> ScanReport {
     // Distros are also needed under --skip-wsl when targets must be checked against their disks.
     let need_distros = known_distros.is_none()
@@ -243,38 +289,48 @@ fn scan_inner(
         (path_targets, dev_targets)
     };
 
+    let units = 1
+        + usize::from(!opts.skip_windows)
+        + usize::from(!opts.skip_wsl)
+        + usize::from(!dev_targets.is_empty())
+        + usize::from(opts.dev_caches)
+        + usize::from(opts.docker)
+        + usize::from(!path_targets.is_empty());
+    let progress = ProgressTracker::new(units as f64, on_progress);
+    progress.tick(1.0);
+
     let (win_items, wsl_scan, dev_res, caches_res, docker_res, paths_res) = thread::scope(|s| {
         let h_win = s.spawn(|| {
             if opts.skip_windows {
                 Vec::new()
             } else {
-                win::scan_items()
+                progress.run_unit(|tick| win::scan_items(tick))
             }
         });
         let h_wsl = s.spawn(|| {
             if opts.skip_wsl {
                 wsl::WslScan::default()
             } else {
-                wsl::scan_wsl(distros)
+                progress.run_unit(|tick| wsl::scan_wsl(distros, tick))
             }
         });
         let h_dev = s.spawn(|| {
             if dev_targets.is_empty() {
                 (Vec::new(), Vec::new())
             } else {
-                dev::scan_dev(&dev_targets)
+                progress.run_unit(|tick| dev::scan_dev(&dev_targets, tick))
             }
         });
         let h_caches = s.spawn(|| {
             if opts.dev_caches {
-                dev::scan_caches(wsl_distros, !opts.skip_windows)
+                progress.run_unit(|tick| dev::scan_caches(wsl_distros, !opts.skip_windows, tick))
             } else {
                 (Vec::new(), Vec::new())
             }
         });
         let h_docker = s.spawn(|| {
             if opts.docker {
-                dev::scan_docker(wsl_distros, !opts.skip_windows)
+                progress.run_unit(|tick| dev::scan_docker(wsl_distros, !opts.skip_windows, tick))
             } else {
                 (Vec::new(), Vec::new())
             }
@@ -283,7 +339,7 @@ fn scan_inner(
             if path_targets.is_empty() {
                 (Vec::new(), Vec::new())
             } else {
-                dev::scan_paths(&path_targets)
+                progress.run_unit(|tick| dev::scan_paths(&path_targets, tick))
             }
         });
         (
@@ -549,5 +605,20 @@ mod tests {
         assert!(skip_opts.skip_windows && skip_opts.skip_wsl);
         let partial: ScanOptions = serde_json::from_str("{}").unwrap();
         assert_eq!(partial, ScanOptions::default());
+    }
+
+    #[test]
+    fn test_progress_tracker_strictly_increasing_capped_at_99() {
+        let seen = Mutex::new(Vec::new());
+        let cb = |p: u8| seen.lock().unwrap().push(p);
+        let tracker = ProgressTracker::new(3.0, &cb);
+        for f in [0.0, 0.25, 0.001, 0.75, 1.0, 1.5, 2.0] {
+            tracker.tick(f);
+        }
+        let values = seen.into_inner().unwrap();
+        assert!(!values.is_empty());
+        assert!(values.windows(2).all(|w| w[0] < w[1]));
+        assert!(values.iter().all(|&p| p <= 99));
+        assert_eq!(*values.last().unwrap(), 99);
     }
 }

@@ -18,6 +18,7 @@ import {
 } from "@fluentui/react-components";
 import { formatBytes } from "../lib/format";
 import type {
+  CleanResponse,
   CompactEvent,
   CompactResponse,
   CompactResult,
@@ -25,6 +26,7 @@ import type {
 } from "../types";
 
 type Stage = "confirm" | "running" | "done";
+type CleanStatus = "idle" | "cleaning" | "done" | "failed";
 type DiskStatus = "waiting" | "ready" | "compacting" | "done" | "failed";
 
 interface DiskState {
@@ -167,6 +169,12 @@ export interface CompactDialogProps {
   open: boolean;
   disks: WslDisk[];
   letter: string;
+  cleanFirst?: {
+    bytes: number;
+    run: (
+      onProgress: (done: number, total: number) => void
+    ) => Promise<CleanResponse & { failed?: number }>;
+  };
   onCompact: (
     onEvent: (event: CompactEvent) => void
   ) => Promise<CompactResponse>;
@@ -177,6 +185,7 @@ export function CompactDialog({
   open,
   disks,
   letter,
+  cleanFirst,
   onCompact,
   onClose,
 }: CompactDialogProps) {
@@ -188,6 +197,10 @@ export function CompactDialog({
   );
   const [stepText, setStepText] = useState("Shutting down WSL");
   const [shuttingDown, setShuttingDown] = useState(false);
+  const [cleanStatus, setCleanStatus] = useState<CleanStatus>("idle");
+  const [cleanProgress, setCleanProgress] = useState({ done: 0, total: 0 });
+  const [cleanFreed, setCleanFreed] = useState<number | null>(null);
+  const [cleanFailed, setCleanFailed] = useState(0);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [callError, setCallError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -211,6 +224,10 @@ export function CompactDialog({
     setDiskStates(initialDiskStates(disksRef.current));
     setStepText("Shutting down WSL");
     setShuttingDown(false);
+    setCleanStatus("idle");
+    setCleanProgress({ done: 0, total: 0 });
+    setCleanFreed(null);
+    setCleanFailed(0);
     setLogs([]);
     setCallError(null);
     setCopied(false);
@@ -256,13 +273,48 @@ export function CompactDialog({
   const handleStart = async () => {
     const runId = runIdRef.current;
     setStage("running");
-    setShuttingDown(true);
-    setStepText("Shutting down WSL");
+    setShuttingDown(!cleanFirst);
+    setStepText(cleanFirst ? "Cleaning selected items" : "Shutting down WSL");
     setCallError(null);
     setLogs([]);
     setDiskStates(initialDiskStates(disks));
+    setCleanStatus(cleanFirst ? "cleaning" : "idle");
+    setCleanProgress({ done: 0, total: 0 });
+    setCleanFreed(null);
     milestonesRef.current = new Map();
     stickToBottomRef.current = true;
+
+    if (cleanFirst) {
+      appendLog("Cleaning selected items");
+      try {
+        const cleanRes = await cleanFirst.run((done, total) => {
+          if (runId !== runIdRef.current) return;
+          setCleanProgress({ done, total });
+        });
+        if (runId !== runIdRef.current) return;
+        setCleanFreed(cleanRes.freedBytes);
+        setCleanFailed(cleanRes.failed ?? 0);
+        setCleanStatus("done");
+        setCleanProgress((p) => ({ done: p.total || 1, total: p.total || 1 }));
+        appendLog(`Cleaned. Freed ${formatBytes(cleanRes.freedBytes)}`);
+        if (cleanRes.failed && cleanRes.failed > 0) {
+          appendLog(
+            `${cleanRes.failed} ${cleanRes.failed === 1 ? "item" : "items"} could not be cleaned`
+          );
+        }
+        setShuttingDown(true);
+        setStepText("Shutting down WSL");
+      } catch (err) {
+        if (runId !== runIdRef.current) return;
+        const msg = String(err);
+        setCleanStatus("failed");
+        setShuttingDown(false);
+        setCallError(msg);
+        appendLog(msg);
+        setStage("done");
+        return;
+      }
+    }
 
     const diskBytesByDistro = new Map(disks.map((d) => [d.distro, d.fileBytes]));
 
@@ -411,14 +463,18 @@ export function CompactDialog({
     0
   );
 
-  let title = "Compact WSL disks?";
+  let title = cleanFirst ? "Clean and compact?" : "Compact WSL disks?";
   if (stage === "running") {
-    title = "Compacting WSL disks";
+    title = cleanFirst ? "Cleaning and compacting" : "Compacting WSL disks";
   } else if (stage === "done") {
-    if (callError || (doneResults.length > 0 && succeededCount === 0)) {
+    if (cleanStatus === "failed") {
+      title = "Couldn't clean the selected items";
+    } else if (callError || (doneResults.length > 0 && succeededCount === 0)) {
       title = "Couldn't compact WSL disks";
     } else if (failedDisks.length > 0) {
       title = `Compacted ${succeededCount} of ${doneResults.length} disks`;
+    } else if (cleanFirst) {
+      title = "Cleaned and compacted";
     } else {
       title = `Freed ${formatBytes(totalFreed)}`;
     }
@@ -438,6 +494,12 @@ export function CompactDialog({
           <DialogContent className={styles.content}>
             {stage === "confirm" && (
               <>
+                {cleanFirst && (
+                  <Text className={styles.stepLine}>
+                    {formatBytes(cleanFirst.bytes)} of selected items will be
+                    cleaned first.
+                  </Text>
+                )}
                 <ul className={styles.diskList}>
                   {disks.map((d) => {
                     const freeable = Math.max(0, d.fileBytes - d.usedBytes);
@@ -466,6 +528,40 @@ export function CompactDialog({
             {stage === "running" && (
               <>
                 <Text className={styles.stepLine}>{stepText}</Text>
+                {cleanFirst && (
+                  <ul className={styles.diskList}>
+                    <li className={styles.diskRow}>
+                      <div className={styles.diskHeader}>
+                        <Text className={styles.diskName}>
+                          {cleanStatus === "done" ? "Cleaned" : "Cleaning"}
+                        </Text>
+                        <Text
+                          className={
+                            cleanStatus === "done"
+                              ? `${styles.diskMeta} ${styles.diskStateOk}`
+                              : styles.diskMeta
+                          }
+                        >
+                          {cleanStatus === "done" && cleanFreed !== null
+                            ? `Freed ${formatBytes(cleanFreed)}`
+                            : cleanProgress.total > 0
+                              ? `${cleanProgress.done} of ${cleanProgress.total}`
+                              : "Starting"}
+                        </Text>
+                      </div>
+                      <ProgressBar
+                        value={
+                          cleanStatus === "done"
+                            ? 1
+                            : cleanProgress.total > 0
+                              ? cleanProgress.done / cleanProgress.total
+                              : 0
+                        }
+                        color={cleanStatus === "done" ? "success" : "brand"}
+                      />
+                    </li>
+                  </ul>
+                )}
                 <ul className={styles.diskList}>
                   {diskStates.map((d) => {
                     let stateLabel = "Waiting";
@@ -525,6 +621,17 @@ export function CompactDialog({
 
             {stage === "done" && (
               <>
+                {cleanFirst && cleanFreed !== null && (
+                  <Text className={styles.stepLine}>
+                    {!callError &&
+                    failedDisks.length === 0 &&
+                    succeededCount > 0
+                      ? `Cleaning freed ${formatBytes(cleanFreed)}. Compacting returned ${formatBytes(totalFreed)} to ${letter}.`
+                      : `Cleaning freed ${formatBytes(cleanFreed)}.`}
+                    {cleanFailed > 0 &&
+                      ` ${cleanFailed} ${cleanFailed === 1 ? "item" : "items"} could not be cleaned.`}
+                  </Text>
+                )}
                 {callError && (
                   <MessageBar intent="error" layout="multiline">
                     <MessageBarBody className={styles.errorText}>
@@ -588,7 +695,9 @@ export function CompactDialog({
                   className={styles.actionBtn}
                   onClick={() => void handleStart()}
                 >
-                  Shut down WSL and compact
+                  {cleanFirst
+                    ? "Clean, shut down WSL and compact"
+                    : "Shut down WSL and compact"}
                 </Button>
               </>
             )}

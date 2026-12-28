@@ -1073,13 +1073,14 @@ fn read_mft_from_reader<R: Read + Seek>(
                 let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 if elapsed_ms.saturating_sub(last_ms) >= PROGRESS_INTERVAL_MS {
                     last_ms = elapsed_ms;
-                    let pct = ((state.record_idx as u64).saturating_mul(100) / total_records_u64)
-                        .min(100);
+                    let pct =
+                        ((state.record_idx as u64).saturating_mul(100) / total_records_u64).min(99);
                     on_progress(&ScanProgress {
                         files: state.files,
                         dirs: state.dirs,
                         bytes: state.bytes,
-                        current: format!("Reading NTFS file table ({pct} %)"),
+                        current: "Reading NTFS file table".to_string(),
+                        percent: pct as u8,
                     });
                 }
             }

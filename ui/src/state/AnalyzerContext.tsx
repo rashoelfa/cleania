@@ -237,7 +237,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       setScanning(true);
       setScanCount((n) => n + 1);
       setScanError(null);
-      setScanProgress({ files: 0, dirs: 0, bytes: 0, current: path });
+      setScanProgress({ files: 0, dirs: 0, bytes: 0, current: path, percent: 0 });
 
       try {
         const root = await ipc.analyzeScan(path, (p) => {
@@ -617,6 +617,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
         dirs: 0,
         bytes: 0,
         current: pathByIdRef.current.get(id) ?? targetName,
+        percent: 0,
       });
 
       try {

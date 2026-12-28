@@ -107,6 +107,8 @@ The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start 
 | Developer | Build folders such as `node_modules`, `target`, `.venv` and `.next` under project folders you add, plus npm, pip, Cargo, pnpm and uv caches. Anything else in WSL's `~/.cache` is listed but off by default |
 | Docker | `docker system prune -af`. Your volumes are kept |
 
+**Clean and compact** cleans what you ticked, then compacts the WSL disks in one go; it needs admin rights and closes WSL.
+
 Browser and app cleaning only removes disposable caches. Cookies, history, logins and saved sessions are never touched. Close browsers and apps before cleaning; files in use are skipped.
 
 Settings are saved to `%LOCALAPPDATA%\cleania\settings.json`.

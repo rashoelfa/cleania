@@ -631,14 +631,14 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
 
       {/* Scan progress */}
       {scanning && scanProgress && scanRoot && (
-        <div className={styles.progressStrip} role="status" aria-live="polite">
+        <div className={styles.progressStrip}>
           <Field
             validationState="none"
             hint={
               <div className={styles.progressMeta}>
                 <span>
-                  {formatCount(scanProgress.files)} files ·{" "}
-                  {formatCount(scanProgress.dirs)} folders ·{" "}
+                  {scanProgress.percent}% · {formatCount(scanProgress.files)}{" "}
+                  files · {formatCount(scanProgress.dirs)} folders ·{" "}
                   {formatBytes(scanProgress.bytes)}
                 </span>
                 <span
@@ -650,7 +650,10 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
               </div>
             }
           >
-            <ProgressBar />
+            <ProgressBar
+              value={scanProgress.percent / 100}
+              aria-label="Scan progress"
+            />
           </Field>
         </div>
       )}
@@ -658,9 +661,13 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
       {/* Main body: empty state or results */}
       {!scanRoot && scanning ? (
         <div className={styles.emptyState}>
-          <div className={styles.emptyInner} role="status" aria-live="polite">
+          <div className={styles.emptyInner}>
             <div className={styles.emptyHeader}>
-              <h1 className={styles.emptyTitle}>Scanning</h1>
+              <h1 className={styles.emptyTitle}>
+                {scanProgress
+                  ? `Scanning ${scanProgress.percent}%`
+                  : "Scanning"}
+              </h1>
               <p className={styles.emptyDesc}>
                 {scanProgress
                   ? `${formatBytes(scanProgress.bytes)} in ${formatCount(scanProgress.files)} files and ${formatCount(scanProgress.dirs)} folders so far`
@@ -680,7 +687,10 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
                 </span>
               }
             >
-              <ProgressBar />
+              <ProgressBar
+                value={(scanProgress?.percent ?? 0) / 100}
+                aria-label="Scan progress"
+              />
             </Field>
           </div>
         </div>

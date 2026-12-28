@@ -104,8 +104,9 @@ fn parse_marker_u64(out: &str, marker: &str) -> Option<u64> {
         .find_map(|l| l.trim().parse::<u64>().ok())
 }
 
-pub fn scan_wsl(distros: &[Distro]) -> WslScan {
+pub fn scan_wsl(distros: &[Distro], tick: &(dyn Fn(f64) + Sync)) -> WslScan {
     let vhdxs: Vec<&Distro> = distros.iter().filter(|d| d.has_vhdx).collect();
+    let step = 1.0 / (vhdxs.len() as f64 + 1.0);
     let exclude: HashSet<String> = vhdxs
         .iter()
         .map(|d| {
@@ -135,109 +136,115 @@ pub fn scan_wsl(distros: &[Distro]) -> WslScan {
 
     let (distro_scans, other_disks) = thread::scope(|s| {
         let vm_handle = s.spawn(|| {
-            local_appdata
+            let disks = local_appdata
                 .as_deref()
                 .map(|p| walk_localappdata_disks(p, 6, &exclude))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            tick(step);
+            disks
         });
 
         let handles: Vec<_> = vhdxs
             .iter()
             .map(|d| {
                 s.spawn(move || {
-                    let file_bytes = fs::metadata(&d.vhdx_path).map(|m| m.len()).unwrap_or(0);
-                    if d.name.starts_with("docker-desktop") {
-                        return (
-                            WslDisk {
-                                distro: d.name.clone(),
-                                path: d.vhdx_path.clone(),
-                                file_bytes,
-                                used_bytes: 0,
-                            },
-                            None,
-                            None,
-                        );
-                    }
-                    match run_cmd(
-                        "wsl.exe",
-                        &["-d", &d.name, "-u", "root", "-e", "sh", "-c", scan_script],
-                    ) {
-                        Ok((0, out, _)) => {
-                            let used_bytes = parse_marker_u64(&out, "__DF__").unwrap_or(0);
-                            let mut items = Vec::new();
-                            if let Some(bytes) = parse_marker_u64(&out, "__APT__") {
-                                items.push(Item {
-                                    id: format!("wsl:{}.apt", d.name),
-                                    title: "APT package cache".into(),
-                                    location: format!("wsl:{}:/var/cache/apt/archives", d.name),
-                                    bytes,
-                                    selected: true,
-                                    needs_admin: false,
-                                    note: None,
-                                });
-                            }
-                            if let Some(bytes) = parse_marker_u64(&out, "__JOURNAL__") {
-                                items.push(Item {
-                                    id: format!("wsl:{}.journal", d.name),
-                                    title: "Old systemd journal logs".into(),
-                                    location: format!("wsl:{}:/var/log/journal", d.name),
-                                    bytes,
-                                    selected: true,
-                                    needs_admin: false,
-                                    note: Some("Keeps the last 7 days of logs.".into()),
-                                });
-                            }
-                            if let Some(bytes) = parse_marker_u64(&out, "__TMP__") {
-                                items.push(Item {
-                                    id: format!("wsl:{}.tmp", d.name),
-                                    title: "Old /tmp files (>7d)".into(),
-                                    location: format!("wsl:{}:/tmp", d.name),
-                                    bytes,
-                                    selected: true,
-                                    needs_admin: false,
-                                    note: Some(
-                                        "Deletes files in /tmp and /var/tmp not accessed in 7 days."
-                                            .into(),
-                                    ),
-                                });
-                            }
-                            let group = (!items.is_empty()).then(|| Group {
-                                id: format!("wsl:{}", d.name),
-                                title: d.name.clone(),
-                                items,
-                            });
-                            (
+                    let out = (|| {
+                        let file_bytes = fs::metadata(&d.vhdx_path).map(|m| m.len()).unwrap_or(0);
+                        if d.name.starts_with("docker-desktop") {
+                            return (
                                 WslDisk {
                                     distro: d.name.clone(),
                                     path: d.vhdx_path.clone(),
                                     file_bytes,
-                                    used_bytes,
+                                    used_bytes: 0,
                                 },
-                                group,
                                 None,
-                            )
+                                None,
+                            );
                         }
-                        Ok((code, out, err)) => (
-                            WslDisk {
-                                distro: d.name.clone(),
-                                path: d.vhdx_path.clone(),
-                                file_bytes,
-                                used_bytes: 0,
-                            },
-                            None,
-                            Some(format!("{}: exit {code}: {}", d.name, err_text(&out, &err))),
-                        ),
-                        Err(e) => (
-                            WslDisk {
-                                distro: d.name.clone(),
-                                path: d.vhdx_path.clone(),
-                                file_bytes,
-                                used_bytes: 0,
-                            },
-                            None,
-                            Some(format!("{}: {e}", d.name)),
-                        ),
-                    }
+                        match run_cmd(
+                            "wsl.exe",
+                            &["-d", &d.name, "-u", "root", "-e", "sh", "-c", scan_script],
+                        ) {
+                            Ok((0, out, _)) => {
+                                let used_bytes = parse_marker_u64(&out, "__DF__").unwrap_or(0);
+                                let mut items = Vec::new();
+                                if let Some(bytes) = parse_marker_u64(&out, "__APT__") {
+                                    items.push(Item {
+                                        id: format!("wsl:{}.apt", d.name),
+                                        title: "APT package cache".into(),
+                                        location: format!("wsl:{}:/var/cache/apt/archives", d.name),
+                                        bytes,
+                                        selected: true,
+                                        needs_admin: false,
+                                        note: None,
+                                    });
+                                }
+                                if let Some(bytes) = parse_marker_u64(&out, "__JOURNAL__") {
+                                    items.push(Item {
+                                        id: format!("wsl:{}.journal", d.name),
+                                        title: "Old systemd journal logs".into(),
+                                        location: format!("wsl:{}:/var/log/journal", d.name),
+                                        bytes,
+                                        selected: true,
+                                        needs_admin: false,
+                                        note: Some("Keeps the last 7 days of logs.".into()),
+                                    });
+                                }
+                                if let Some(bytes) = parse_marker_u64(&out, "__TMP__") {
+                                    items.push(Item {
+                                        id: format!("wsl:{}.tmp", d.name),
+                                        title: "Old /tmp files (>7d)".into(),
+                                        location: format!("wsl:{}:/tmp", d.name),
+                                        bytes,
+                                        selected: true,
+                                        needs_admin: false,
+                                        note: Some(
+                                            "Deletes files in /tmp and /var/tmp not accessed in 7 days."
+                                                .into(),
+                                        ),
+                                    });
+                                }
+                                let group = (!items.is_empty()).then(|| Group {
+                                    id: format!("wsl:{}", d.name),
+                                    title: d.name.clone(),
+                                    items,
+                                });
+                                (
+                                    WslDisk {
+                                        distro: d.name.clone(),
+                                        path: d.vhdx_path.clone(),
+                                        file_bytes,
+                                        used_bytes,
+                                    },
+                                    group,
+                                    None,
+                                )
+                            }
+                            Ok((code, out, err)) => (
+                                WslDisk {
+                                    distro: d.name.clone(),
+                                    path: d.vhdx_path.clone(),
+                                    file_bytes,
+                                    used_bytes: 0,
+                                },
+                                None,
+                                Some(format!("{}: exit {code}: {}", d.name, err_text(&out, &err))),
+                            ),
+                            Err(e) => (
+                                WslDisk {
+                                    distro: d.name.clone(),
+                                    path: d.vhdx_path.clone(),
+                                    file_bytes,
+                                    used_bytes: 0,
+                                },
+                                None,
+                                Some(format!("{}: {e}", d.name)),
+                            ),
+                        }
+                    })();
+                    tick(step);
+                    out
                 })
             })
             .collect();

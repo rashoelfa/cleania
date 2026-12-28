@@ -532,6 +532,7 @@ export async function analyze_scan(args: {
       dirs: Math.round(totalDirs * frac),
       bytes: Math.round(totalBytes * frac),
       current: samplePaths[(i - 1) % samplePaths.length],
+      percent: Math.min(99, Math.round(frac * 100)),
     });
     await sleep(85);
   }
@@ -793,6 +794,7 @@ export async function analyze_rescan(args: {
       dirs: Math.round(target.dirs * frac),
       bytes: Math.round(target.allocated * frac),
       current: target.path,
+      percent: Math.min(99, Math.round(frac * 100)),
     });
     await sleep(90);
   }
@@ -886,8 +888,14 @@ export async function cleaner_save_settings(args: { settings: Settings }): Promi
   };
 }
 
-export async function cleaner_scan(args: { options: ScanOptions }): Promise<ScanReport> {
-  await sleep(450);
+export async function cleaner_scan(args: {
+  options: ScanOptions;
+  onProgress: (percent: number) => void;
+}): Promise<ScanReport> {
+  for (const percent of [12, 25, 38, 50, 63, 75, 88, 99]) {
+    args.onProgress(percent);
+    await sleep(110);
+  }
   const opts = args.options;
   const groups: Group[] = [];
 

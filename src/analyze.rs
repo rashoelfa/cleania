@@ -24,6 +24,7 @@ pub(crate) const PROGRESS_INTERVAL_MS: u64 = 100;
 const CANCEL_CHECK_STRIDE: usize = 256;
 const PROGRESS_FLUSH_STRIDE: usize = 4096;
 const CANCELLED_ERR: &str = "scan cancelled";
+const WALK_WEIGHT: u64 = 1 << 62;
 
 /// Progress snapshot emitted while scanning a directory tree.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -37,6 +38,8 @@ pub struct ScanProgress {
     pub bytes: u64,
     /// Directory path currently being scanned.
     pub current: String,
+    /// Estimated completion percentage from 0 to 99.
+    pub percent: u8,
 }
 
 /// Summary view of a single file or directory node.
@@ -185,6 +188,7 @@ struct ScanReporter<'a, F> {
     files: AtomicU64,
     dirs: AtomicU64,
     bytes: AtomicU64,
+    done: AtomicU64,
     start: Instant,
     last_ms: AtomicU64,
     emit_lock: Mutex<()>,
@@ -197,6 +201,7 @@ impl<'a, F: Fn(&ScanProgress) + Sync> ScanReporter<'a, F> {
             files: AtomicU64::new(0),
             dirs: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
+            done: AtomicU64::new(0),
             start: Instant::now(),
             last_ms: AtomicU64::new(0),
             emit_lock: Mutex::new(()),
@@ -220,11 +225,15 @@ impl<'a, F: Fn(&ScanProgress) + Sync> ScanReporter<'a, F> {
             .is_ok()
             && let Ok(_guard) = self.emit_lock.try_lock()
         {
+            // Read done inside emit_lock so emitted percents never go backwards across threads.
+            let done = self.done.load(Ordering::Relaxed);
+            let percent = (done / (WALK_WEIGHT / 100)).min(99) as u8;
             let snap = ScanProgress {
                 files: total_files,
                 dirs: total_dirs,
                 bytes: total_bytes,
                 current: current.to_string_lossy().into_owned(),
+                percent,
             };
             (self.on_progress)(&snap);
         }
@@ -483,6 +492,7 @@ fn scan_dir(
     dir_path: &Path,
     cluster: u64,
     parent_cloud: bool,
+    share: u64,
     cancel: &AtomicBool,
     prog: &ScanReporter<'_, impl Fn(&ScanProgress) + Sync>,
 ) -> Result<Box<[RawNode]>, ()> {
@@ -490,6 +500,7 @@ fn scan_dir(
         return Err(());
     }
     let Ok(rd) = fs::read_dir(dir_path) else {
+        prog.done.fetch_add(share, Ordering::Relaxed);
         return Ok(Box::new([]));
     };
 
@@ -557,6 +568,15 @@ fn scan_dir(
         }
     }
 
+    let n = subdirs.len() as u64;
+    let (own, child_share) = if n == 0 {
+        (share, 0)
+    } else {
+        let cs = share / (n + 1);
+        (share - n * cs, cs)
+    };
+    prog.done.fetch_add(own, Ordering::Relaxed);
+
     if local_files > 0 || local_dirs > 0 || local_bytes > 0 {
         prog.add(local_files, local_dirs, local_bytes, dir_path);
     }
@@ -567,7 +587,7 @@ fn scan_dir(
 
     if subdirs.len() == 1 {
         if let Some((path, name, modified, cloud)) = subdirs.into_iter().next() {
-            let children = scan_dir(&path, cluster, cloud, cancel, prog)?;
+            let children = scan_dir(&path, cluster, cloud, child_share, cancel, prog)?;
             entries.push(RawNode {
                 name,
                 size: 0,
@@ -584,7 +604,7 @@ fn scan_dir(
     let dir_nodes: Vec<RawNode> = subdirs
         .into_par_iter()
         .map(|(path, name, modified, cloud)| {
-            let children = scan_dir(&path, cluster, cloud, cancel, prog)?;
+            let children = scan_dir(&path, cluster, cloud, child_share, cancel, prog)?;
             Ok(RawNode {
                 name,
                 size: 0,
@@ -850,7 +870,7 @@ pub fn scan(
     }
 
     let reporter = ScanReporter::new(&on_progress);
-    let children = scan_dir(root, cluster, root_cloud, cancel, &reporter)
+    let children = scan_dir(root, cluster, root_cloud, WALK_WEIGHT, cancel, &reporter)
         .map_err(|()| CANCELLED_ERR.to_string())?;
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED_ERR.into());
@@ -2397,5 +2417,33 @@ mod tests {
             String::from_utf8(unknown_buf).expect("utf8"),
             "\u{FEFF}Path,Size,Allocated,Modified,Files,Folders\r\n"
         );
+    }
+
+    #[test]
+    fn scan_dir_sums_weight_exactly() {
+        let root = std::env::temp_dir().join(format!(
+            "cleania_walk_weight_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let a = root.join("a");
+        let b = root.join("b");
+        let empty = root.join("empty");
+        fs::create_dir_all(a.join("deep")).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::create_dir_all(&empty).unwrap();
+        fs::write(a.join("f1.txt"), b"hello").unwrap();
+        fs::write(a.join("deep").join("f2.txt"), b"world").unwrap();
+        fs::write(b.join("f3.txt"), b"!").unwrap();
+
+        let on_progress = |_: &ScanProgress| {};
+        let reporter = ScanReporter::new(&on_progress);
+        let cancel = AtomicBool::new(false);
+        scan_dir(&root, 4096, false, WALK_WEIGHT, &cancel, &reporter).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(reporter.done.load(Ordering::Relaxed), WALK_WEIGHT);
     }
 }

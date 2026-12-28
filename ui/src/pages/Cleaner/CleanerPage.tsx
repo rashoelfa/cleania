@@ -15,7 +15,7 @@ import {
   typographyStyles,
 } from "@fluentui/react-components";
 import { ArrowClockwise16Regular } from "@fluentui/react-icons";
-import { CompactDialog } from "../../components/CompactDialog";
+import { CompactDialog, type CompactDialogProps } from "../../components/CompactDialog";
 import * as ipc from "../../ipc";
 import { formatBytes } from "../../lib/format";
 import type {
@@ -222,6 +222,12 @@ const useStyles = makeStyles({
     minWidth: 0,
     flexWrap: "wrap",
   },
+  footerActions: {
+    display: "flex",
+    alignItems: "center",
+    columnGap: tokens.spacingHorizontalS,
+    flexShrink: 0,
+  },
   footerStatus: {
     ...typographyStyles.body1,
     color: tokens.colorNeutralForeground2,
@@ -296,10 +302,13 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
   );
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
+  const [scanPercent, setScanPercent] = useState(0);
   const [itemState, setItemState] = useState<Map<string, ItemProgress>>(
     () => new Map()
   );
   const [compactOpen, setCompactOpen] = useState(false);
+  const [cleanFirst, setCleanFirst] =
+    useState<CompactDialogProps["cleanFirst"]>(undefined);
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(
     null
   );
@@ -364,18 +373,23 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
 
   const runScan = useCallback(async () => {
     setPhase("scanning");
+    phaseRef.current = "scanning";
+    setScanPercent(0);
     setStatusMessage(null);
     setItemState(new Map());
     setShowErrorDetails(false);
     try {
       const s = await ipc.cleanerSettings();
       setSettings(s);
-      const rep = await ipc.cleanerScan({
-        devRoots: [...s.devRoots],
-        paths: [...s.paths],
-        devCaches: s.devCaches,
-        docker: s.docker,
-      });
+      const rep = await ipc.cleanerScan(
+        {
+          devRoots: [...s.devRoots],
+          paths: [...s.paths],
+          devCaches: s.devCaches,
+          docker: s.docker,
+        },
+        setScanPercent
+      );
       // Sorted once per scan, so rows keep their place while cleaning shrinks them.
       for (const g of rep.groups) g.items.sort((a, b) => b.bytes - a.bytes);
       setReport(rep);
@@ -398,6 +412,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
       });
     } finally {
       setPhase("idle");
+      phaseRef.current = "idle";
     }
   }, []);
 
@@ -569,8 +584,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     [updateCustomPaths]
   );
 
-  const handleClean = async () => {
-    if (phase !== "idle" || !report) return;
+  const getSelectedIds = (): string[] => {
     const ids: string[] = [];
     for (const g of displayGroups) {
       for (const it of g.items) {
@@ -579,87 +593,131 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
         }
       }
     }
-    if (ids.length === 0) return;
+    return ids;
+  };
 
-    const prevFree = report.drive.freeBytes;
+  const runClean = async (
+    ids: string[],
+    onProgress?: (done: number, total: number) => void
+  ) => {
+    const activeReport = reportRef.current;
+    const prevFree = activeReport?.drive.freeBytes ?? null;
     setPhase("cleaning");
+    phaseRef.current = "cleaning";
     setStatusMessage(null);
     const localStates = new Map<string, ItemProgress>();
     setItemState(new Map());
+    let doneCount = 0;
+    let failedCount = 0;
+    onProgress?.(0, ids.length);
+
+    const res = await ipc.cleanerClean(ids, (ev) => {
+      if (ev.type === "itemStarted") {
+        localStates.set(ev.id, { status: "cleaning" });
+      } else if (ev.type === "itemDone") {
+        doneCount += 1;
+        if (ev.result.error) failedCount += 1;
+        onProgress?.(doneCount, ids.length);
+        localStates.set(ev.result.id, { status: "done", result: ev.result });
+        if (ev.result.error && activeReport) {
+          const owner = activeReport.groups.find((g) =>
+            g.items.some((it) => it.id === ev.result.id)
+          );
+          if (owner) {
+            setExpandedGroups((prev) => {
+              if (prev.has(owner.id)) return prev;
+              const next = new Set(prev);
+              next.add(owner.id);
+              return next;
+            });
+          }
+        }
+      }
+      setItemState(new Map(localStates));
+    });
+
+    setReport((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        drive: res.drive,
+        groups: prev.groups.map((g) => ({
+          ...g,
+          items: g.items.map((it) => {
+            const st = localStates.get(it.id);
+            if (st?.status === "done" && st.result && !st.result.error) {
+              return {
+                ...it,
+                bytes: Math.max(0, it.bytes - st.result.freedBytes),
+              };
+            }
+            return it;
+          }),
+        })),
+      };
+    });
+
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const [id, st] of localStates.entries()) {
+        if (st.status === "done" && st.result && !st.result.error) {
+          next.delete(id);
+        }
+      }
+      return next;
+    });
+
+    let skipped = 0;
+    for (const st of localStates.values()) skipped += st.result?.skipped ?? 0;
+    const skippedText =
+      skipped === 0
+        ? ""
+        : skipped === 1
+          ? " 1 file in use was skipped."
+          : ` ${skipped} files in use were skipped.`;
+    setStatusMessage({
+      text: `Freed ${formatBytes(res.freedBytes)}.${skippedText}`,
+      kind: "ok",
+    });
+    scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    animateFreeNumber(prevFree, res.drive.freeBytes);
+    return { ...res, failed: failedCount };
+  };
+
+  const handleClean = async () => {
+    if (phase !== "idle" || !report) return;
+    const ids = getSelectedIds();
+    if (ids.length === 0) return;
 
     try {
-      const res = await ipc.cleanerClean(ids, (ev) => {
-        if (ev.type === "itemStarted") {
-          localStates.set(ev.id, { status: "cleaning" });
-        } else if (ev.type === "itemDone") {
-          localStates.set(ev.result.id, { status: "done", result: ev.result });
-          if (ev.result.error) {
-            const owner = report.groups.find((g) =>
-              g.items.some((it) => it.id === ev.result.id)
-            );
-            if (owner) {
-              setExpandedGroups((prev) => {
-                if (prev.has(owner.id)) return prev;
-                const next = new Set(prev);
-                next.add(owner.id);
-                return next;
-              });
-            }
-          }
-        }
-        setItemState(new Map(localStates));
-      });
-
-      setReport((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          drive: res.drive,
-          groups: prev.groups.map((g) => ({
-            ...g,
-            items: g.items.map((it) => {
-              const st = localStates.get(it.id);
-              if (st?.status === "done" && st.result && !st.result.error) {
-                return {
-                  ...it,
-                  bytes: Math.max(0, it.bytes - st.result.freedBytes),
-                };
-              }
-              return it;
-            }),
-          })),
-        };
-      });
-
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        for (const [id, st] of localStates.entries()) {
-          if (st.status === "done" && st.result && !st.result.error) {
-            next.delete(id);
-          }
-        }
-        return next;
-      });
-
-      let skipped = 0;
-      for (const st of localStates.values()) skipped += st.result?.skipped ?? 0;
-      const skippedText =
-        skipped === 0
-          ? ""
-          : skipped === 1
-            ? " 1 file in use was skipped."
-            : ` ${skipped} files in use were skipped.`;
-      setStatusMessage({
-        text: `Freed ${formatBytes(res.freedBytes)}.${skippedText}`,
-        kind: "ok",
-      });
-      scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-      animateFreeNumber(prevFree, res.drive.freeBytes);
+      await runClean(ids);
     } catch (err) {
       setStatusMessage({ text: String(err), kind: "err" });
     } finally {
       setPhase("idle");
+      phaseRef.current = "idle";
     }
+  };
+
+  const handleOpenCleanAndCompact = () => {
+    if (phase !== "idle" || !report || !compactAllowed) return;
+    const ids = getSelectedIds();
+    if (ids.length === 0 || selectedBytes <= 0) return;
+    setCleanFirst({
+      bytes: selectedBytes,
+      run: async (onProgress) => {
+        try {
+          // Leave phase as "cleaning" on resolve so scanToken cannot start a rescan before handleCompact takes over.
+          return await runClean(ids, onProgress);
+        } catch (err) {
+          setStatusMessage({ text: String(err), kind: "err" });
+          setPhase("idle");
+          phaseRef.current = "idle";
+          throw err;
+        }
+      },
+    });
+    setCompactOpen(true);
   };
 
   const handleCompact = useCallback(
@@ -668,6 +726,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     ): Promise<CompactResponse> => {
       const prevFree = reportRef.current?.drive.freeBytes ?? null;
       setPhase("compacting");
+      phaseRef.current = "compacting";
       try {
         const res = await ipc.cleanerCompact(onEvent);
         setReport((prev) => {
@@ -687,6 +746,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
         return res;
       } finally {
         setPhase("idle");
+        phaseRef.current = "idle";
       }
     },
     [animateFreeNumber]
@@ -746,18 +806,23 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
           {/* Drive header card */}
           <Card appearance="outline" className={styles.meterCard}>
             <div className={styles.heroRow}>
-              <div className={styles.heroReading} aria-live="polite">
-                {phase === "scanning" ? (
-                  <Text className={styles.freeValue}>Measuring {letter}</Text>
-                ) : !report ? (
-                  <Text className={styles.freeValue}>Not scanned yet</Text>
-                ) : (
-                  <>
-                    <Text className={styles.freeValue}>
-                      {formatBytes(displayedFree ?? freeBytes)}
-                    </Text>
-                    <Text className={styles.freeLabel}>free on {letter}</Text>
-                  </>
+              <div className={styles.heroReading}>
+                <div className={styles.heroReading} aria-live="polite">
+                  {phase === "scanning" ? (
+                    <Text className={styles.freeValue}>Measuring {letter}</Text>
+                  ) : !report ? (
+                    <Text className={styles.freeValue}>Not scanned yet</Text>
+                  ) : (
+                    <>
+                      <Text className={styles.freeValue}>
+                        {formatBytes(displayedFree ?? freeBytes)}
+                      </Text>
+                      <Text className={styles.freeLabel}>free on {letter}</Text>
+                    </>
+                  )}
+                </div>
+                {phase === "scanning" && (
+                  <Text className={styles.freeLabel}>{scanPercent}%</Text>
                 )}
               </div>
               <Button
@@ -772,7 +837,10 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
             </div>
 
             {phase === "scanning" ? (
-              <ProgressBar />
+              <ProgressBar
+                value={scanPercent / 100}
+                aria-label="Scan progress"
+              />
             ) : (
               <div
                 className={styles.meterBar}
@@ -886,7 +954,10 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
                     size="small"
                     appearance="secondary"
                     disabled={busy || !compactAllowed}
-                    onClick={() => setCompactOpen(true)}
+                    onClick={() => {
+                      setCleanFirst(undefined);
+                      setCompactOpen(true);
+                    }}
                   >
                     {phase === "compacting" ? "Compacting" : "Compact"}
                   </Button>
@@ -931,17 +1002,28 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
             ) : null}
           </div>
 
-          <Button
-            appearance="primary"
-            disabled={busy || !report || selectedBytes <= 0}
-            onClick={() => void handleClean()}
-          >
-            {phase === "cleaning"
-              ? "Cleaning"
-              : !report || selectedBytes <= 0
-                ? "Nothing selected"
-                : `Clean ${formatBytes(selectedBytes)}`}
-          </Button>
+          <div className={styles.footerActions}>
+            {disks.length > 0 && (
+              <Button
+                appearance="secondary"
+                disabled={busy || !compactAllowed || selectedBytes <= 0}
+                onClick={handleOpenCleanAndCompact}
+              >
+                Clean and compact
+              </Button>
+            )}
+            <Button
+              appearance="primary"
+              disabled={busy || !report || selectedBytes <= 0}
+              onClick={() => void handleClean()}
+            >
+              {phase === "cleaning"
+                ? "Cleaning"
+                : !report || selectedBytes <= 0
+                  ? "Nothing selected"
+                  : `Clean ${formatBytes(selectedBytes)}`}
+            </Button>
+          </div>
         </div>
       </footer>
 
@@ -949,6 +1031,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
         open={compactOpen}
         disks={disks}
         letter={letter}
+        cleanFirst={cleanFirst}
         onCompact={handleCompact}
         onClose={() => setCompactOpen(false)}
       />

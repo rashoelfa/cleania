@@ -38,6 +38,7 @@ export interface ScanProgress {
   dirs: number;
   bytes: number;
   current: string;
+  percent: number;
 }
 
 export interface DeleteResult {
