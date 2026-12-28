@@ -1,12 +1,26 @@
+import { useEffect, useState } from "react";
 import {
+  Button,
   Card,
+  InteractionTag,
+  InteractionTagPrimary,
+  InteractionTagSecondary,
+  MessageBar,
+  MessageBarBody,
   Radio,
   RadioGroup,
+  Switch,
+  TagGroup,
   Text,
   makeStyles,
+  mergeClasses,
   tokens,
   typographyStyles,
 } from "@fluentui/react-components";
+import { Add16Regular } from "@fluentui/react-icons";
+import * as ipc from "../../ipc";
+import { shortPathLabel } from "../../lib/format";
+import type { Settings } from "../../types";
 
 export type ThemePreference = "system" | "light" | "dark";
 
@@ -55,6 +69,20 @@ const useStyles = makeStyles({
   rowHint: {
     color: tokens.colorNeutralForeground2,
   },
+  cleanerCard: {
+    display: "flex",
+    flexDirection: "column",
+    rowGap: tokens.spacingVerticalL,
+  },
+  foldersRow: {
+    display: "flex",
+    flexDirection: "column",
+    rowGap: tokens.spacingVerticalS,
+  },
+  tagGroup: {
+    flexWrap: "wrap",
+    rowGap: tokens.spacingVerticalXS,
+  },
 });
 
 export interface SettingsPageProps {
@@ -64,6 +92,58 @@ export interface SettingsPageProps {
 
 export function SettingsPage({ theme, onThemeChange }: SettingsPageProps) {
   const styles = useStyles();
+  const [cleanerSettings, setCleanerSettings] = useState<Settings | null>(null);
+  const [cleanerBusy, setCleanerBusy] = useState(false);
+  const [cleanerError, setCleanerError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    ipc
+      .cleanerSettings()
+      .then((s) => {
+        if (!cancelled) setCleanerSettings(s);
+      })
+      .catch((err) => {
+        if (!cancelled) setCleanerError(String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const cleanerDisabled = cleanerSettings === null || cleanerBusy;
+
+  const saveCleanerSettings = async (next: Settings) => {
+    setCleanerBusy(true);
+    setCleanerError(null);
+    try {
+      await ipc.cleanerSaveSettings(next);
+      setCleanerSettings(next);
+    } catch (err) {
+      setCleanerError(String(err));
+    } finally {
+      setCleanerBusy(false);
+    }
+  };
+
+  const handleAddDevRoot = async () => {
+    if (!cleanerSettings || cleanerBusy) return;
+    setCleanerError(null);
+    try {
+      const raw = await ipc.pickFolder();
+      if (!raw) return;
+      const normalized = await ipc.validateTarget(raw, true);
+      // The app stays usable behind the picker, so settings may have changed since it opened.
+      const fresh = await ipc.cleanerSettings();
+      if (fresh.devRoots.includes(normalized)) return;
+      await saveCleanerSettings({
+        ...fresh,
+        devRoots: [...fresh.devRoots, normalized],
+      });
+    } catch (err) {
+      setCleanerError(String(err));
+    }
+  };
 
   return (
     <div className={styles.root}>
@@ -95,6 +175,122 @@ export function SettingsPage({ theme, onThemeChange }: SettingsPageProps) {
               <Radio value="system" label="Use system setting" />
             </RadioGroup>
           </div>
+        </Card>
+
+        <Text as="h2" className={styles.sectionLabel}>
+          Cleaner
+        </Text>
+        <Card
+          appearance="outline"
+          className={mergeClasses(styles.card, styles.cleanerCard)}
+        >
+          {cleanerError && (
+            <MessageBar intent="error">
+              <MessageBarBody>{cleanerError}</MessageBarBody>
+            </MessageBar>
+          )}
+
+          <div className={styles.row}>
+            <div className={styles.rowText}>
+              <Text id="cleaner-dev-caches-label" weight="semibold">
+                Package caches
+              </Text>
+              <Text size={200} className={styles.rowHint}>
+                Include npm, pip, Cargo, pnpm and uv caches in Cleaner scans.
+              </Text>
+            </div>
+            <Switch
+              aria-labelledby="cleaner-dev-caches-label"
+              checked={cleanerSettings?.devCaches ?? false}
+              disabled={cleanerDisabled}
+              onChange={(_ev, data) => {
+                if (!cleanerSettings) return;
+                void saveCleanerSettings({
+                  ...cleanerSettings,
+                  devCaches: data.checked,
+                });
+              }}
+            />
+          </div>
+
+          <div className={styles.row}>
+            <div className={styles.rowText}>
+              <Text id="cleaner-docker-label" weight="semibold">
+                Docker
+              </Text>
+              <Text size={200} className={styles.rowHint}>
+                Include unused Docker data in Cleaner scans. Your volumes are
+                kept.
+              </Text>
+            </div>
+            <Switch
+              aria-labelledby="cleaner-docker-label"
+              checked={cleanerSettings?.docker ?? false}
+              disabled={cleanerDisabled}
+              onChange={(_ev, data) => {
+                if (!cleanerSettings) return;
+                void saveCleanerSettings({
+                  ...cleanerSettings,
+                  docker: data.checked,
+                });
+              }}
+            />
+          </div>
+
+          <div className={styles.foldersRow}>
+            <div className={styles.row}>
+              <div className={styles.rowText}>
+                <Text id="cleaner-dev-roots-label" weight="semibold">
+                  Project folders
+                </Text>
+                <Text size={200} className={styles.rowHint}>
+                  Look for build folders such as node_modules and target in
+                  these folders.
+                </Text>
+              </div>
+              <Button
+                size="small"
+                appearance="subtle"
+                icon={<Add16Regular />}
+                disabled={cleanerDisabled}
+                onClick={() => void handleAddDevRoot()}
+              >
+                Add project folder
+              </Button>
+            </div>
+
+            {cleanerSettings && cleanerSettings.devRoots.length > 0 && (
+              <TagGroup
+                className={styles.tagGroup}
+                aria-label="Project folders"
+                onDismiss={(_ev, data) => {
+                  if (cleanerDisabled) return;
+                  void saveCleanerSettings({
+                    ...cleanerSettings,
+                    devRoots: cleanerSettings.devRoots.filter(
+                      (r) => r !== data.value
+                    ),
+                  });
+                }}
+              >
+                {cleanerSettings.devRoots.map((root) => (
+                  <InteractionTag key={root} value={root} size="small">
+                    <InteractionTagPrimary hasSecondaryAction title={root}>
+                      {shortPathLabel(root)}
+                    </InteractionTagPrimary>
+                    <InteractionTagSecondary
+                      disabled={cleanerDisabled}
+                      aria-label={`Remove ${root}`}
+                    />
+                  </InteractionTag>
+                ))}
+              </TagGroup>
+            )}
+          </div>
+
+          <Text size={200} className={styles.rowHint}>
+            Changes apply to your next scan.
+          </Text>
         </Card>
       </div>
     </div>

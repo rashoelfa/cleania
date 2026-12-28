@@ -95,7 +95,7 @@ Search looks inside the folder you're viewing. Separate terms with spaces to mat
 
 ### Cleaner
 
-The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start a scan in Analyze. Then choose what to clean:
+The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start a scan in Analyze. Package caches, Docker and project folders are chosen in **Settings**, and changes apply to your next scan. Then choose what to clean:
 
 | Group | What it cleans |
 | --- | --- |

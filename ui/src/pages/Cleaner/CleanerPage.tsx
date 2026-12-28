@@ -3,17 +3,11 @@ import {
   Button,
   Card,
   Checkbox,
-  Field,
-  InteractionTag,
-  InteractionTagPrimary,
-  InteractionTagSecondary,
   MessageBar,
   MessageBarActions,
   MessageBarBody,
   ProgressBar,
   Spinner,
-  Switch,
-  TagGroup,
   Text,
   Tooltip,
   makeStyles,
@@ -29,7 +23,7 @@ import {
 } from "@fluentui/react-icons";
 import { CompactDialog } from "../../components/CompactDialog";
 import * as ipc from "../../ipc";
-import { formatBytes, shortPathLabel } from "../../lib/format";
+import { formatBytes } from "../../lib/format";
 import type {
   CleanResult,
   CompactEvent,
@@ -167,35 +161,6 @@ const useStyles = makeStyles({
   },
   swatchFree: {
     backgroundColor: tokens.colorNeutralBackground6,
-  },
-  optionsCard: {
-    paddingTop: tokens.spacingVerticalM,
-    paddingBottom: tokens.spacingVerticalM,
-    paddingLeft: tokens.spacingHorizontalL,
-    paddingRight: tokens.spacingHorizontalL,
-    borderRadius: tokens.borderRadiusLarge,
-    boxShadow: tokens.shadow2,
-    display: "flex",
-    flexDirection: "column",
-    rowGap: tokens.spacingVerticalM,
-  },
-  switchRow: {
-    display: "flex",
-    alignItems: "center",
-    flexWrap: "wrap",
-    columnGap: tokens.spacingHorizontalL,
-    rowGap: tokens.spacingVerticalXS,
-  },
-  foldersRow: {
-    display: "flex",
-    alignItems: "center",
-    flexWrap: "wrap",
-    columnGap: tokens.spacingHorizontalS,
-    rowGap: tokens.spacingVerticalXS,
-  },
-  tagGroup: {
-    flexWrap: "wrap",
-    rowGap: tokens.spacingVerticalXS,
   },
   scanStatus: {
     paddingTop: tokens.spacingVerticalXXL,
@@ -454,8 +419,6 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
   const initializedRef = useRef(false);
   // The mount scan covers the token present at mount; only later tokens trigger rescans.
   const lastScanTokenRef = useRef(scanToken);
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
   const phaseRef = useRef<Phase>("idle");
   phaseRef.current = phase;
   const reportRef = useRef<ScanReport | null>(null);
@@ -506,16 +469,18 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     };
   }, []);
 
-  const runScan = useCallback(async (opts: Settings) => {
+  const runScan = useCallback(async () => {
     setPhase("scanning");
     setStatusMessage(null);
     setItemState(new Map());
     try {
+      const s = await ipc.cleanerSettings();
+      setSettings(s);
       const rep = await ipc.cleanerScan({
-        devRoots: [...opts.devRoots],
-        paths: [...opts.paths],
-        devCaches: opts.devCaches,
-        docker: opts.docker,
+        devRoots: [...s.devRoots],
+        paths: [...s.paths],
+        devCaches: s.devCaches,
+        docker: s.docker,
       });
       setReport(rep);
       setDisplayedFree(rep.drive.freeBytes);
@@ -538,37 +503,31 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     }
   }, []);
 
-  const saveAndScan = useCallback(
-    async (next: Settings) => {
-      setSettings(next);
+  const updateCustomPaths = useCallback(
+    async (updater: (paths: string[]) => string[] | null) => {
       try {
+        const fresh = await ipc.cleanerSettings();
+        const nextPaths = updater(fresh.paths);
+        if (nextPaths === null) return;
+        const next: Settings = { ...fresh, paths: nextPaths };
         await ipc.cleanerSaveSettings(next);
-      } catch {
-        // ignore save error; still scan
+        setSettings(next);
+      } catch (err) {
+        showPickError(String(err));
+        return;
       }
       // Option changes refresh existing results; before the first manual scan they only save.
-      if (report) await runScan(next);
+      if (reportRef.current) await runScan();
     },
-    [runScan, report]
+    [runScan, showPickError]
   );
 
-  // Load settings on first mount. Opening the tab never scans; only the Scan button or an
-  // Analyze scan (scanToken > 0 when Analyze mounted this page) does.
+  // Opening the tab never scans; only the Scan button or an Analyze scan
+  // (scanToken > 0 when Analyze mounted this page) does.
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
-    (async () => {
-      try {
-        const s = await ipc.cleanerSettings();
-        setSettings(s);
-        if (lastScanTokenRef.current > 0) await runScan(s);
-      } catch (err) {
-        setStatusMessage({
-          text: String(err),
-          kind: "err",
-        });
-      }
-    })();
+    if (lastScanTokenRef.current > 0) void runScan();
   }, [runScan]);
 
   useEffect(() => {
@@ -576,7 +535,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     lastScanTokenRef.current = scanToken;
     // Never interrupt a clean or compact; a scan already running covers this request.
     if (phaseRef.current !== "idle") return;
-    void runScan(settingsRef.current);
+    void runScan();
   }, [scanToken, runScan]);
 
   const isSelectable = useCallback(
@@ -600,22 +559,6 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     return total;
   }, [report, selectedIds, isSelectable]);
 
-  const handleAddDevRoot = async () => {
-    if (phase !== "idle") return;
-    const raw = await ipc.pickFolder();
-    if (!raw) return;
-    try {
-      const normalized = await ipc.validateTarget(raw, true);
-      if (settings.devRoots.includes(normalized)) return;
-      await saveAndScan({
-        ...settings,
-        devRoots: [...settings.devRoots, normalized],
-      });
-    } catch (err) {
-      showPickError(String(err));
-    }
-  };
-
   const handleAddCustom = async (kind: "folder" | "file") => {
     if (phase !== "idle") return;
     const raw =
@@ -623,11 +566,9 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     if (!raw) return;
     try {
       const normalized = await ipc.validateTarget(raw, false);
-      if (settings.paths.includes(normalized)) return;
-      await saveAndScan({
-        ...settings,
-        paths: [...settings.paths, normalized],
-      });
+      await updateCustomPaths((paths) =>
+        paths.includes(normalized) ? null : [...paths, normalized]
+      );
     } catch (err) {
       showPickError(String(err));
     }
@@ -740,7 +681,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     try {
       await ipc.relaunchAdmin();
       onAdminChanged();
-      await runScan(settings);
+      await runScan();
     } catch (err) {
       setStatusMessage({ text: String(err), kind: "err" });
     }
@@ -817,7 +758,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
                 appearance={report ? "secondary" : "primary"}
                 icon={<ArrowClockwise16Regular />}
                 disabled={busy}
-                onClick={() => void runScan(settings)}
+                onClick={() => void runScan()}
               >
                 {report ? "Scan again" : "Scan"}
               </Button>
@@ -870,83 +811,6 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
                   Free <strong>{formatBytes(freeBytes)}</strong>
                 </span>
               </div>
-            )}
-          </Card>
-
-          {/* Options card */}
-          <Card appearance="outline" className={styles.optionsCard}>
-            <Field label="Also scan">
-              <div className={styles.switchRow}>
-                <Switch
-                  label="Package caches"
-                  checked={settings.devCaches}
-                  disabled={busy}
-                  onChange={(_ev, data) =>
-                    void saveAndScan({
-                      ...settings,
-                      devCaches: data.checked,
-                    })
-                  }
-                />
-                <Switch
-                  label="Docker"
-                  checked={settings.docker}
-                  disabled={busy}
-                  onChange={(_ev, data) =>
-                    void saveAndScan({
-                      ...settings,
-                      docker: data.checked,
-                    })
-                  }
-                />
-              </div>
-            </Field>
-
-            <Field label="Project folders">
-              <div className={styles.foldersRow}>
-                {settings.devRoots.length > 0 && (
-                  <TagGroup
-                    className={styles.tagGroup}
-                    aria-label="Project folders"
-                    onDismiss={(_ev, data) => {
-                      if (busy) return;
-                      void saveAndScan({
-                        ...settings,
-                        devRoots: settings.devRoots.filter(
-                          (r) => r !== data.value
-                        ),
-                      });
-                    }}
-                  >
-                    {settings.devRoots.map((root) => (
-                      <InteractionTag key={root} value={root} size="small">
-                        <InteractionTagPrimary hasSecondaryAction title={root}>
-                          {shortPathLabel(root)}
-                        </InteractionTagPrimary>
-                        <InteractionTagSecondary
-                          disabled={busy}
-                          aria-label={`Remove ${root}`}
-                        />
-                      </InteractionTag>
-                    ))}
-                  </TagGroup>
-                )}
-                <Button
-                  size="small"
-                  appearance="subtle"
-                  icon={<Add16Regular />}
-                  disabled={busy}
-                  onClick={() => void handleAddDevRoot()}
-                >
-                  Add project folder
-                </Button>
-              </div>
-            </Field>
-
-            {pickError && (
-              <MessageBar intent="error">
-                <MessageBarBody>{pickError}</MessageBarBody>
-              </MessageBar>
             )}
           </Card>
 
@@ -1043,6 +907,12 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
                         </div>
                       )}
                     </div>
+
+                    {isCustom && pickError && (
+                      <MessageBar intent="error">
+                        <MessageBarBody>{pickError}</MessageBarBody>
+                      </MessageBar>
+                    )}
 
                     {visibleItems.map((item) => {
                       const canSelect = isSelectable(item);
@@ -1149,12 +1019,9 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
                                   disabled={busy}
                                   aria-label={`Remove ${item.location}`}
                                   onClick={() =>
-                                    void saveAndScan({
-                                      ...settings,
-                                      paths: settings.paths.filter(
-                                        (p) => p !== item.location
-                                      ),
-                                    })
+                                    void updateCustomPaths((paths) =>
+                                      paths.filter((p) => p !== item.location)
+                                    )
                                   }
                                 />
                               </Tooltip>
