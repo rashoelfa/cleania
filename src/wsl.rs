@@ -658,7 +658,7 @@ fn acquire_all<H>(
         });
 
         let shutdown_res = thread::scope(|s| {
-            let mut handle = Some(s.spawn(|| shutdown()));
+            let mut handle = Some(s.spawn(&mut shutdown));
             let mut grace_deadline: Option<Instant> = None;
             let mut finished: Option<Result<(), String>> = None;
 

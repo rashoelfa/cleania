@@ -183,13 +183,16 @@ This builds `cleania-gui.exe` (desktop app) and `cleania.exe` (CLI). To work on 
 Run the checks:
 
 ```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 pnpm --dir ui typecheck
+pnpm --dir ui test
 ```
 
 ### Releases
 
-Every push to `main` runs [GitHub Actions](.github/workflows/release.yml). It runs the tests, builds the installers and CLI on `windows-latest`, and publishes release `v0.1.<run number>` with signed update metadata (`latest.json`). The desktop app uses that metadata to update itself.
+Every pull request merged into `main` runs [GitHub Actions](.github/workflows/release.yml). It runs the tests, builds the installers and CLI on `windows-latest`, and publishes release `v0.1.<run number>` with signed update metadata (`latest.json`). The desktop app uses that metadata to update itself. Changes that only touch docs, templates or CI settings don't publish a release.
 
 ## Tech stack
 
@@ -209,7 +212,7 @@ docs/        Screenshots and a sample report
 
 ## Contributing
 
-Bug reports and pull requests are welcome. Please [open an issue](https://github.com/rashoelfa/cleania/issues) before starting a large change. Make sure `cargo test --workspace` and `pnpm --dir ui typecheck` pass before you submit.
+Bug reports and pull requests are welcome. Please [open an issue](https://github.com/rashoelfa/cleania/issues) before starting a large change. `main` is protected, so every change goes through a pull request. [CI](.github/workflows/ci.yml) runs the checks from [Build from source](#build-from-source) on each one, and they must pass before it can be merged.
 
 ## License
 
