@@ -67,7 +67,7 @@
           "title": "Google Chrome cache",
           "location": "C:\\Users\\rashoelfa\\AppData\\Local\\Google\\Chrome\\User Data",
           "bytes": 684195840,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": "Close Google Chrome first. Files in use are skipped."
         },
@@ -76,7 +76,7 @@
           "title": "Microsoft Edge cache",
           "location": "C:\\Users\\rashoelfa\\AppData\\Local\\Microsoft\\Edge\\User Data",
           "bytes": 312475648,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": "Close Microsoft Edge first. Files in use are skipped."
         },
@@ -85,7 +85,7 @@
           "title": "Firefox cache",
           "location": "C:\\Users\\rashoelfa\\AppData\\Local\\Mozilla\\Firefox\\Profiles",
           "bytes": 198180864,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": "Close Firefox first. Files in use are skipped."
         }

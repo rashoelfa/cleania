@@ -193,7 +193,7 @@ const RULES: &[Rule] = &[
         rel: &["Google", "Chrome", "User Data"],
         layout: Layout::Chromium,
         needs_admin: false,
-        selected: true,
+        selected: false,
         note: Some("Close Google Chrome first. Files in use are skipped."),
     },
     Rule {
@@ -204,7 +204,7 @@ const RULES: &[Rule] = &[
         rel: &["Microsoft", "Edge", "User Data"],
         layout: Layout::Chromium,
         needs_admin: false,
-        selected: true,
+        selected: false,
         note: Some("Close Microsoft Edge first. Files in use are skipped."),
     },
     Rule {
@@ -215,7 +215,7 @@ const RULES: &[Rule] = &[
         rel: &["BraveSoftware", "Brave-Browser", "User Data"],
         layout: Layout::Chromium,
         needs_admin: false,
-        selected: true,
+        selected: false,
         note: Some("Close Brave first. Files in use are skipped."),
     },
     Rule {
@@ -226,7 +226,7 @@ const RULES: &[Rule] = &[
         rel: &["Vivaldi", "User Data"],
         layout: Layout::Chromium,
         needs_admin: false,
-        selected: true,
+        selected: false,
         note: Some("Close Vivaldi first. Files in use are skipped."),
     },
     Rule {
@@ -237,7 +237,7 @@ const RULES: &[Rule] = &[
         rel: &["Mozilla", "Firefox", "Profiles"],
         layout: Layout::AllChildSubs(&["cache2", "startupCache"]),
         needs_admin: false,
-        selected: true,
+        selected: false,
         note: Some("Close Firefox first. Files in use are skipped."),
     },
     Rule {
@@ -634,8 +634,13 @@ mod tests {
         };
         let specs = expand_targets(&bases, None);
         let spec = specs.iter().find(|s| s.id == "browser.chrome").unwrap();
+        assert!(
+            specs
+                .iter()
+                .filter(|s| s.group == "browsers")
+                .all(|s| !s.selected)
+        );
         assert_eq!(spec.group, "browsers");
-        assert!(spec.selected);
         assert!(!spec.needs_admin);
         assert!(spec.note.is_some());
         assert_eq!(spec.dirs.len(), 12);
