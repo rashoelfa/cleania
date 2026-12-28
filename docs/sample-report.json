@@ -343,7 +343,7 @@
           "title": "Ubuntu-24.04: ~/.cache/cargo-zigbuild",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/cargo-zigbuild",
           "bytes": 1643,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -352,7 +352,7 @@
           "title": "Ubuntu-24.04: ~/.cache/fontconfig",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/fontconfig",
           "bytes": 616640,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -361,7 +361,7 @@
           "title": "Ubuntu-24.04: ~/.cache/fsh",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/fsh",
           "bytes": 3368,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -370,7 +370,7 @@
           "title": "Ubuntu-24.04: ~/.cache/gitstatus",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/gitstatus",
           "bytes": 2127032,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -379,7 +379,7 @@
           "title": "Ubuntu-24.04: ~/.cache/motd.legal-displayed",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/motd.legal-displayed",
           "bytes": 0,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -388,7 +388,7 @@
           "title": "Ubuntu-24.04: ~/.cache/orca",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/orca",
           "bytes": 126891984,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -397,7 +397,7 @@
           "title": "Ubuntu-24.04: ~/.cache/p10k-dump-rashoelfa.zsh",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-dump-rashoelfa.zsh",
           "bytes": 133109,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -406,7 +406,7 @@
           "title": "Ubuntu-24.04: ~/.cache/p10k-dump-rashoelfa.zsh.zwc",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-dump-rashoelfa.zsh.zwc",
           "bytes": 300248,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -415,7 +415,7 @@
           "title": "Ubuntu-24.04: ~/.cache/p10k-instant-prompt-rashoelfa.zsh",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-instant-prompt-rashoelfa.zsh",
           "bytes": 21224,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -424,7 +424,7 @@
           "title": "Ubuntu-24.04: ~/.cache/p10k-instant-prompt-rashoelfa.zsh.zwc",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-instant-prompt-rashoelfa.zsh.zwc",
           "bytes": 55184,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -433,7 +433,7 @@
           "title": "Ubuntu-24.04: ~/.cache/p10k-rashoelfa",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/p10k-rashoelfa",
           "bytes": 29489,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -442,7 +442,7 @@
           "title": "Ubuntu-24.04: ~/.cache/zig",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/zig",
           "bytes": 59005342,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },
@@ -451,7 +451,7 @@
           "title": "Ubuntu-24.04: ~/.cache/zsh",
           "location": "wsl:Ubuntu-24.04:/home/rashoelfa/.cache/zsh",
           "bytes": 0,
-          "selected": true,
+          "selected": false,
           "needsAdmin": false,
           "note": null
         },

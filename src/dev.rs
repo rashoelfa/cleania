@@ -622,6 +622,13 @@ fn scan_win_caches() -> Vec<Item> {
     })
 }
 
+/// `~/.cache` also holds files that scripts and tools rely on, so only package manager
+/// folders in it are selected by default.
+fn wsl_cache_selected(key: &str) -> bool {
+    key.strip_prefix("dotcache:")
+        .is_none_or(|name| matches!(name, "pip" | "pnpm" | "uv"))
+}
+
 fn scan_wsl_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
     let targets: Vec<&Distro> = distros
         .iter()
@@ -710,7 +717,7 @@ fn scan_wsl_caches(distros: &[Distro]) -> (Vec<Item>, Vec<String>) {
                         title: format!("{distro}: {lbl}"),
                         location: format!("wsl:{distro}:{path}"),
                         bytes,
-                        selected: true,
+                        selected: wsl_cache_selected(key),
                         needs_admin: false,
                         note,
                     });
@@ -1061,6 +1068,16 @@ mod tests {
             selected: true,
             needs_admin: false,
             note: None,
+        }
+    }
+
+    #[test]
+    fn test_unknown_dotcache_items_are_not_selected() {
+        for key in ["npm_cacache", "cargo_src", "uv", "pnpm", "dotcache:pip"] {
+            assert!(wsl_cache_selected(key), "{key}");
+        }
+        for key in ["dotcache:jira-review.done", "dotcache:pip-tools"] {
+            assert!(!wsl_cache_selected(key), "{key}");
         }
     }
 

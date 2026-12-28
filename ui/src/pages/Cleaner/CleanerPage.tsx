@@ -376,6 +376,8 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
         devCaches: s.devCaches,
         docker: s.docker,
       });
+      // Sorted once per scan, so rows keep their place while cleaning shrinks them.
+      for (const g of rep.groups) g.items.sort((a, b) => b.bytes - a.bytes);
       setReport(rep);
       setDisplayedFree(rep.drive.freeBytes);
       const nextSelected = new Set<string>();

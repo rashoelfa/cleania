@@ -382,7 +382,11 @@ fn print_dry_run(args: &Args, report: &ScanReport) {
         println!("== Dev caches ==");
         if let Some(g) = report.groups.iter().find(|g| g.id == "caches") {
             for item in &g.items {
-                println!("  {}  {}", item.location, fmt_size(item.bytes));
+                if item.selected {
+                    println!("  {}  {}", item.location, fmt_size(item.bytes));
+                } else {
+                    println!("  {}  {} (skipped)", item.location, fmt_size(item.bytes));
+                }
             }
         } else {
             println!("  (none present)");
