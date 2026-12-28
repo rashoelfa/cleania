@@ -14,7 +14,7 @@
   "dependencies": {
     "@fluentui/react-components": "^9.56.0",
     "@fluentui/react-icons": "^2.0.256",
-    "@tanstack/react-virtual": "^3.11.0",
+    "@tanstack/react-virtual": "^3.15.4",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
