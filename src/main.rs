@@ -227,6 +227,8 @@ fn run() -> Result<(), (u8, String)> {
                     "caches" => "== Dev caches ==",
                     "docker" => "== Docker ==",
                     "windows" => "== Step 1: Windows junk ==",
+                    "browsers" => "== Browsers ==",
+                    "apps" => "== Applications ==",
                     s if s.starts_with("wsl:") => "== Step 2: WSL distros ==",
                     _ => "",
                 };
@@ -234,7 +236,7 @@ fn run() -> Result<(), (u8, String)> {
                     println!("{section}");
                     last_section = section;
                 }
-                if gid == "windows" {
+                if matches!(gid, "windows" | "browsers" | "apps") {
                     win_bytes += result.freed_bytes;
                 }
                 if let Some(err) = &result.error {
@@ -329,15 +331,11 @@ fn selected_win_bytes(report: &ScanReport, recycle_bin: bool) -> u64 {
     report
         .groups
         .iter()
-        .find(|g| g.id == "windows")
-        .map(|g| {
-            g.items
-                .iter()
-                .filter(|i| i.selected || (i.id == "win.recycleBin" && recycle_bin))
-                .map(|i| i.bytes)
-                .sum()
-        })
-        .unwrap_or(0)
+        .filter(|g| matches!(g.id.as_str(), "windows" | "browsers" | "apps"))
+        .flat_map(|g| &g.items)
+        .filter(|i| i.selected || (i.id == "win.recycleBin" && recycle_bin))
+        .map(|i| i.bytes)
+        .sum()
 }
 
 fn print_other_vm_disks(report: &ScanReport) {
@@ -413,8 +411,25 @@ fn print_dry_run(args: &Args, report: &ScanReport) {
                             fmt_size(item.bytes)
                         );
                     }
-                } else {
+                } else if item.selected {
                     println!("  {}  {}", item.location, fmt_size(item.bytes));
+                } else {
+                    println!("  {}  {} (skipped)", item.location, fmt_size(item.bytes));
+                }
+            }
+        }
+        for (gid, heading) in [
+            ("browsers", "== Browsers =="),
+            ("apps", "== Applications =="),
+        ] {
+            if let Some(g) = report.groups.iter().find(|g| g.id == gid) {
+                println!("{heading}");
+                for item in &g.items {
+                    if item.selected {
+                        println!("  {}  {}", item.location, fmt_size(item.bytes));
+                    } else {
+                        println!("  {}  {} (skipped)", item.location, fmt_size(item.bytes));
+                    }
                 }
             }
         }

@@ -59,6 +59,63 @@
       ]
     },
     {
+      "id": "browsers",
+      "title": "Browsers",
+      "items": [
+        {
+          "id": "browser.chrome",
+          "title": "Google Chrome cache",
+          "location": "C:\\Users\\rashoelfa\\AppData\\Local\\Google\\Chrome\\User Data",
+          "bytes": 684195840,
+          "selected": true,
+          "needsAdmin": false,
+          "note": "Close Google Chrome first. Files in use are skipped."
+        },
+        {
+          "id": "browser.edge",
+          "title": "Microsoft Edge cache",
+          "location": "C:\\Users\\rashoelfa\\AppData\\Local\\Microsoft\\Edge\\User Data",
+          "bytes": 312475648,
+          "selected": true,
+          "needsAdmin": false,
+          "note": "Close Microsoft Edge first. Files in use are skipped."
+        },
+        {
+          "id": "browser.firefox",
+          "title": "Firefox cache",
+          "location": "C:\\Users\\rashoelfa\\AppData\\Local\\Mozilla\\Firefox\\Profiles",
+          "bytes": 198180864,
+          "selected": true,
+          "needsAdmin": false,
+          "note": "Close Firefox first. Files in use are skipped."
+        }
+      ]
+    },
+    {
+      "id": "apps",
+      "title": "Applications",
+      "items": [
+        {
+          "id": "app.discord",
+          "title": "Discord cache",
+          "location": "C:\\Users\\rashoelfa\\AppData\\Roaming\\discord",
+          "bytes": 247463936,
+          "selected": true,
+          "needsAdmin": false,
+          "note": "Close Discord first. Files in use are skipped."
+        },
+        {
+          "id": "app.vscode",
+          "title": "Visual Studio Code cache",
+          "location": "C:\\Users\\rashoelfa\\AppData\\Roaming\\Code",
+          "bytes": 419430400,
+          "selected": true,
+          "needsAdmin": false,
+          "note": "Close Visual Studio Code first. Files in use are skipped."
+        }
+      ]
+    },
+    {
       "id": "wsl:Ubuntu-24.04",
       "title": "Ubuntu-24.04",
       "items": [

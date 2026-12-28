@@ -1,78 +1,428 @@
 use crate::engine::{CleanResult, DriveInfo, Item, err_result};
 use crate::util::{
-    build_protected_win, canon_win, check_win, clean_dir_contents, dir_size, err_text,
-    is_reparse_or_symlink, revalidate_win_path, run_cmd, win_paths_eq,
+    ProtectedWin, build_protected_win, canon_win, check_win, clean_dir_contents, dir_size,
+    err_text, is_reparse_or_symlink, revalidate_win_path, run_cmd, win_paths_eq,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env, fs, thread};
+
+#[derive(Clone, Copy)]
+enum EnvBase {
+    Temp,
+    SystemRoot,
+    LocalAppData,
+    AppData,
+    ProgramData,
+}
+
+#[derive(Clone, Copy)]
+enum Layout {
+    Whole,
+    Subs(&'static [&'static str]),
+    Chromium,
+    Electron(&'static [&'static str]),
+    AllChildSubs(&'static [&'static str]),
+}
+
+struct Rule {
+    id: &'static str,
+    title: &'static str,
+    group: &'static str,
+    base: EnvBase,
+    rel: &'static [&'static str],
+    layout: Layout,
+    needs_admin: bool,
+    selected: bool,
+    note: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct WinBases {
+    temp: Option<PathBuf>,
+    system_root: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+    app_data: Option<PathBuf>,
+    program_data: Option<PathBuf>,
+}
 
 struct WinTargetSpec {
     id: &'static str,
     title: &'static str,
+    group: &'static str,
     path: PathBuf,
+    dirs: Vec<PathBuf>,
     needs_admin: bool,
+    selected: bool,
+    note: Option<&'static str>,
 }
 
-fn resolve_targets() -> Vec<WinTargetSpec> {
+const CHROMIUM_PROFILE_SUBS: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+];
+
+const CHROMIUM_ROOT_SUBS: &[&str] = &[
+    "ShaderCache",
+    "GrShaderCache",
+    "GraphiteDawnCache",
+    "GPUPersistentCache",
+];
+
+const SHADER_NOTE: &str = "Games may stutter while this rebuilds.";
+
+const RULES: &[Rule] = &[
+    Rule {
+        id: "win.temp",
+        title: "Temporary files",
+        group: "windows",
+        base: EnvBase::Temp,
+        rel: &[],
+        layout: Layout::Whole,
+        needs_admin: false,
+        selected: true,
+        note: None,
+    },
+    Rule {
+        id: "win.systemTemp",
+        title: "Windows temporary files",
+        group: "windows",
+        base: EnvBase::SystemRoot,
+        rel: &["Temp"],
+        layout: Layout::Whole,
+        needs_admin: true,
+        selected: true,
+        note: None,
+    },
+    Rule {
+        id: "win.updateDownloads",
+        title: "Windows Update downloads",
+        group: "windows",
+        base: EnvBase::SystemRoot,
+        rel: &["SoftwareDistribution", "Download"],
+        layout: Layout::Whole,
+        needs_admin: true,
+        selected: true,
+        note: None,
+    },
+    Rule {
+        id: "win.crashDumps",
+        title: "Crash dumps",
+        group: "windows",
+        base: EnvBase::LocalAppData,
+        rel: &["CrashDumps"],
+        layout: Layout::Whole,
+        needs_admin: false,
+        selected: true,
+        note: None,
+    },
+    Rule {
+        id: "win.internetCache",
+        title: "Internet cache",
+        group: "windows",
+        base: EnvBase::LocalAppData,
+        rel: &["Microsoft", "Windows", "INetCache"],
+        // Content.* holds open Office and Outlook files: never touch.
+        layout: Layout::Subs(&["IE"]),
+        needs_admin: false,
+        selected: true,
+        note: None,
+    },
+    Rule {
+        id: "win.errorReports",
+        title: "Windows error reports",
+        group: "windows",
+        base: EnvBase::ProgramData,
+        rel: &["Microsoft", "Windows", "WER"],
+        layout: Layout::Subs(&["ReportArchive", "ReportQueue"]),
+        needs_admin: true,
+        selected: true,
+        note: None,
+    },
+    Rule {
+        id: "win.logs",
+        title: "Windows log files",
+        group: "windows",
+        base: EnvBase::SystemRoot,
+        rel: &["Logs"],
+        layout: Layout::Subs(&["CBS", "DISM"]),
+        needs_admin: true,
+        selected: true,
+        note: None,
+    },
+    Rule {
+        id: "win.shaderCache.directx",
+        title: "DirectX shader cache",
+        group: "windows",
+        base: EnvBase::LocalAppData,
+        rel: &["D3DSCache"],
+        layout: Layout::Whole,
+        needs_admin: false,
+        selected: false,
+        note: Some(SHADER_NOTE),
+    },
+    Rule {
+        id: "win.shaderCache.nvidia",
+        title: "NVIDIA shader cache",
+        group: "windows",
+        base: EnvBase::LocalAppData,
+        rel: &["NVIDIA"],
+        layout: Layout::Subs(&["DXCache", "GLCache"]),
+        needs_admin: false,
+        selected: false,
+        note: Some(SHADER_NOTE),
+    },
+    Rule {
+        id: "win.shaderCache.amd",
+        title: "AMD shader cache",
+        group: "windows",
+        base: EnvBase::LocalAppData,
+        rel: &["AMD"],
+        layout: Layout::Subs(&["DxCache", "DxcCache", "OglCache", "OglpCache", "VkCache"]),
+        needs_admin: false,
+        selected: false,
+        note: Some(SHADER_NOTE),
+    },
+    Rule {
+        id: "browser.chrome",
+        title: "Google Chrome cache",
+        group: "browsers",
+        base: EnvBase::LocalAppData,
+        rel: &["Google", "Chrome", "User Data"],
+        layout: Layout::Chromium,
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Google Chrome first. Files in use are skipped."),
+    },
+    Rule {
+        id: "browser.edge",
+        title: "Microsoft Edge cache",
+        group: "browsers",
+        base: EnvBase::LocalAppData,
+        rel: &["Microsoft", "Edge", "User Data"],
+        layout: Layout::Chromium,
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Microsoft Edge first. Files in use are skipped."),
+    },
+    Rule {
+        id: "browser.brave",
+        title: "Brave cache",
+        group: "browsers",
+        base: EnvBase::LocalAppData,
+        rel: &["BraveSoftware", "Brave-Browser", "User Data"],
+        layout: Layout::Chromium,
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Brave first. Files in use are skipped."),
+    },
+    Rule {
+        id: "browser.vivaldi",
+        title: "Vivaldi cache",
+        group: "browsers",
+        base: EnvBase::LocalAppData,
+        rel: &["Vivaldi", "User Data"],
+        layout: Layout::Chromium,
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Vivaldi first. Files in use are skipped."),
+    },
+    Rule {
+        id: "browser.firefox",
+        title: "Firefox cache",
+        group: "browsers",
+        base: EnvBase::LocalAppData,
+        rel: &["Mozilla", "Firefox", "Profiles"],
+        layout: Layout::AllChildSubs(&["cache2", "startupCache"]),
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Firefox first. Files in use are skipped."),
+    },
+    Rule {
+        id: "app.discord",
+        title: "Discord cache",
+        group: "apps",
+        base: EnvBase::AppData,
+        rel: &["discord"],
+        layout: Layout::Electron(&[]),
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Discord first. Files in use are skipped."),
+    },
+    Rule {
+        id: "app.slack",
+        title: "Slack cache",
+        group: "apps",
+        base: EnvBase::AppData,
+        rel: &["Slack"],
+        layout: Layout::Electron(&[]),
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Slack first. Files in use are skipped."),
+    },
+    Rule {
+        id: "app.vscode",
+        title: "Visual Studio Code cache",
+        group: "apps",
+        base: EnvBase::AppData,
+        rel: &["Code"],
+        layout: Layout::Electron(&["CachedData", "CachedExtensionVSIXs", "logs"]),
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Visual Studio Code first. Files in use are skipped."),
+    },
+    Rule {
+        id: "app.steam",
+        title: "Steam browser cache",
+        group: "apps",
+        base: EnvBase::LocalAppData,
+        rel: &["Steam", "htmlcache"],
+        layout: Layout::Chromium,
+        needs_admin: false,
+        selected: true,
+        note: Some("Close Steam first. Files in use are skipped."),
+    },
+];
+
+fn env_bases() -> WinBases {
     let env_dir = |k: &str| -> Option<PathBuf> {
         let v = env::var(k).ok()?;
         let t = v.trim();
         let p = PathBuf::from(t);
         (!t.is_empty() && p.is_absolute()).then_some(p)
     };
+    WinBases {
+        temp: env_dir("TEMP"),
+        system_root: env_dir("SystemRoot"),
+        local_app_data: env_dir("LOCALAPPDATA"),
+        app_data: env_dir("APPDATA"),
+        program_data: env_dir("ProgramData"),
+    }
+}
+
+fn safe_subdir(dir: PathBuf) -> Option<PathBuf> {
+    let meta = fs::symlink_metadata(&dir).ok()?;
+    if !meta.is_dir() || is_reparse_or_symlink(&meta) {
+        return None;
+    }
+    let raw = dir.to_string_lossy();
+    let canon = canon_win(&raw)?;
+    win_paths_eq(&raw, &canon).then(|| PathBuf::from(canon))
+}
+
+fn child_dirs(root: &Path, filter: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let name = name.to_str()?;
+            filter(name).then(|| safe_subdir(root.join(name)))?
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+fn is_chromium_profile(name: &str) -> bool {
+    name == "Default" || name == "Guest Profile" || name.starts_with("Profile ")
+}
+
+fn expand_dirs(root: &Path, layout: Layout) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_subs = |base: &Path, subs: &[&str]| {
+        for sub in subs {
+            if let Some(d) = safe_subdir(base.join(sub)) {
+                dirs.push(d);
+            }
+        }
+    };
+    match layout {
+        Layout::Whole => dirs.push(root.to_path_buf()),
+        Layout::Subs(subs) => push_subs(root, subs),
+        Layout::Chromium => {
+            push_subs(root, CHROMIUM_ROOT_SUBS);
+            for profile in child_dirs(root, is_chromium_profile) {
+                push_subs(&profile, CHROMIUM_PROFILE_SUBS);
+            }
+        }
+        Layout::Electron(extra) => {
+            push_subs(root, CHROMIUM_PROFILE_SUBS);
+            push_subs(root, CHROMIUM_ROOT_SUBS);
+            push_subs(root, extra);
+        }
+        Layout::AllChildSubs(subs) => {
+            for child in child_dirs(root, |_| true) {
+                push_subs(&child, subs);
+            }
+        }
+    }
+    dirs
+}
+
+fn expand_targets(bases: &WinBases, prot: Option<&ProtectedWin>) -> Vec<WinTargetSpec> {
     let mut targets = Vec::new();
-    if let Some(temp) = env_dir("TEMP") {
-        targets.push(WinTargetSpec {
-            id: "win.temp",
-            title: "Temporary files",
-            path: temp,
-            needs_admin: false,
-        });
-    }
-    if let Some(sr) = env_dir("SystemRoot") {
-        targets.push(WinTargetSpec {
-            id: "win.systemTemp",
-            title: "Windows temporary files",
-            path: sr.join("Temp"),
-            needs_admin: true,
-        });
-        targets.push(WinTargetSpec {
-            id: "win.updateDownloads",
-            title: "Windows Update downloads",
-            path: sr.join("SoftwareDistribution").join("Download"),
-            needs_admin: true,
-        });
-    }
-    if let Some(local) = env_dir("LOCALAPPDATA") {
-        targets.push(WinTargetSpec {
-            id: "win.crashDumps",
-            title: "Crash dumps",
-            path: local.join("CrashDumps"),
-            needs_admin: false,
-        });
-    }
-    // Resolve first (a redirected %TEMP% junction is legitimate), then check where it lands.
-    // System targets live inside %SystemRoot% and must not be redirected at all; user
-    // targets may be, but the destination must pass the protected-directory rules.
-    let prot = build_protected_win(&[]);
-    targets.retain_mut(|t| {
-        let raw = t.path.to_string_lossy().into_owned();
-        let Some(canon) = canon_win(&raw) else {
-            return false;
+    for rule in RULES {
+        let base = match rule.base {
+            EnvBase::Temp => bases.temp.as_ref(),
+            EnvBase::SystemRoot => bases.system_root.as_ref(),
+            EnvBase::LocalAppData => bases.local_app_data.as_ref(),
+            EnvBase::AppData => bases.app_data.as_ref(),
+            EnvBase::ProgramData => bases.program_data.as_ref(),
         };
-        let ok = fs::symlink_metadata(&canon).is_ok_and(|m| !is_reparse_or_symlink(&m))
-            && if t.needs_admin {
+        let Some(base) = base else {
+            continue;
+        };
+        let mut raw_root = base.clone();
+        for seg in rule.rel {
+            raw_root.push(seg);
+        }
+        // Resolve first (a redirected %TEMP% junction is legitimate), then check where it lands.
+        // Admin targets live under system roots and must not be redirected at all; user targets
+        // may be, provided the destination passes the protected-directory rules.
+        let raw = raw_root.to_string_lossy().into_owned();
+        let Some(canon) = canon_win(&raw) else {
+            continue;
+        };
+        let root_ok = fs::symlink_metadata(&canon)
+            .is_ok_and(|m| m.is_dir() && !is_reparse_or_symlink(&m))
+            && if rule.needs_admin {
                 win_paths_eq(&raw, &canon)
             } else {
-                check_win(&canon, &prot).is_ok()
+                prot.is_none_or(|p| check_win(&canon, p).is_ok())
             };
-        t.path = PathBuf::from(canon);
-        ok
-    });
+        if !root_ok {
+            continue;
+        }
+        let canon_root = PathBuf::from(canon);
+        let dirs = expand_dirs(&canon_root, rule.layout);
+        if dirs.is_empty() {
+            continue;
+        }
+        targets.push(WinTargetSpec {
+            id: rule.id,
+            title: rule.title,
+            group: rule.group,
+            path: canon_root,
+            dirs,
+            needs_admin: rule.needs_admin,
+            selected: rule.selected,
+            note: rule.note,
+        });
+    }
     targets
 }
 
-pub fn scan_items() -> Vec<Item> {
+fn resolve_targets() -> Vec<WinTargetSpec> {
+    let prot = build_protected_win(&[]);
+    expand_targets(&env_bases(), Some(&prot))
+}
+
+pub fn scan_items() -> Vec<(&'static str, Item)> {
     let targets = resolve_targets();
     let (mut items, rb_bytes) = thread::scope(|s| {
         let rb_handle = s.spawn(recycle_bin_size);
@@ -80,33 +430,40 @@ pub fn scan_items() -> Vec<Item> {
             .into_iter()
             .map(|t| {
                 s.spawn(move || {
-                    let bytes = dir_size(&t.path);
-                    Item {
-                        id: t.id.into(),
-                        title: t.title.into(),
-                        location: t.path.to_string_lossy().into_owned(),
-                        bytes,
-                        selected: true,
-                        needs_admin: t.needs_admin,
-                        note: None,
-                    }
+                    let bytes: u64 = t.dirs.iter().map(|d| dir_size(d)).sum();
+                    (
+                        t.group,
+                        Item {
+                            id: t.id.into(),
+                            title: t.title.into(),
+                            location: t.path.to_string_lossy().into_owned(),
+                            bytes,
+                            selected: t.selected,
+                            needs_admin: t.needs_admin,
+                            note: t.note.map(str::to_string),
+                        },
+                    )
                 })
             })
             .collect();
-        let items: Vec<Item> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let items: Vec<(&'static str, Item)> =
+            handles.into_iter().map(|h| h.join().unwrap()).collect();
         let rb_bytes = rb_handle.join().unwrap();
         (items, rb_bytes)
     });
 
-    items.push(Item {
-        id: "win.recycleBin".into(),
-        title: "Recycle Bin".into(),
-        location: "Recycle Bin".into(),
-        bytes: rb_bytes,
-        selected: false,
-        needs_admin: false,
-        note: None,
-    });
+    items.push((
+        "windows",
+        Item {
+            id: "win.recycleBin".into(),
+            title: "Recycle Bin".into(),
+            location: "Recycle Bin".into(),
+            bytes: rb_bytes,
+            selected: false,
+            needs_admin: false,
+            note: None,
+        },
+    ));
     items
 }
 
@@ -138,20 +495,26 @@ pub fn clean_item(item: &Item) -> CleanResult {
         Err(e) => return err_result(&item.id, e),
     };
     let path_str = path.to_string_lossy();
-    let known = resolve_targets()
+    let target = resolve_targets()
         .into_iter()
-        .any(|t| t.id == item.id && win_paths_eq(&t.path.to_string_lossy(), &path_str));
-    if !path.is_absolute() || path.components().count() <= 2 || !known {
+        .find(|t| t.id == item.id && win_paths_eq(&t.path.to_string_lossy(), &path_str));
+    let Some(target) = target.filter(|_| path.is_absolute() && path.components().count() > 2)
+    else {
         return err_result(
             &item.id,
             format!("refusing invalid Windows path: {}", item.location),
         );
+    };
+    let (mut freed, mut skipped) = (0u64, 0u64);
+    for dir in &target.dirs {
+        let stats = clean_dir_contents(dir);
+        freed += stats.freed;
+        skipped += stats.skipped;
     }
-    let stats = clean_dir_contents(&path);
     CleanResult {
         id: item.id.clone(),
-        freed_bytes: stats.freed,
-        skipped: stats.skipped,
+        freed_bytes: freed,
+        skipped,
         error: None,
     }
 }
@@ -190,4 +553,335 @@ pub fn hiberfil_size() -> Option<u64> {
     fs::symlink_metadata(r"C:\hiberfil.sys")
         .ok()
         .map(|m| m.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicUsize = AtomicUsize::new(0);
+            let base = env::temp_dir()
+                .canonicalize()
+                .unwrap_or_else(|_| env::temp_dir());
+            let dir = base.join(format!(
+                "cleania-win-{tag}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn touch(root: &Path, rel: &[&str], data: &[u8]) -> PathBuf {
+        let mut p = root.to_path_buf();
+        for seg in rel {
+            p.push(seg);
+        }
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, data).unwrap();
+        p
+    }
+
+    #[test]
+    fn test_chromium_profiles_and_preserves_user_data() {
+        let tmp = TempDir::new("chromium");
+        let local = tmp.path().join("Local");
+        let chrome = local.join("Google").join("Chrome").join("User Data");
+
+        let root_shader = touch(&chrome, &["ShaderCache", "s.bin"], b"1234");
+        let root_gr = touch(&chrome, &["GrShaderCache", "g.bin"], b"1234");
+        let root_gd = touch(&chrome, &["GraphiteDawnCache", "gd.bin"], b"1234");
+        let root_gpu = touch(&chrome, &["GPUPersistentCache", "gp.bin"], b"1234");
+
+        let def_cache = touch(&chrome, &["Default", "Cache", "c.bin"], b"12345");
+        let def_code = touch(&chrome, &["Default", "Code Cache", "cc.bin"], b"12345");
+        let def_gpu = touch(&chrome, &["Default", "GPUCache", "g.bin"], b"12345");
+        let def_dg = touch(&chrome, &["Default", "DawnGraphiteCache", "d.bin"], b"12");
+        let def_dw = touch(&chrome, &["Default", "DawnWebGPUCache", "w.bin"], b"12");
+        let guest_cache = touch(&chrome, &["Guest Profile", "Cache", "g.bin"], b"123");
+        let p1_cache = touch(&chrome, &["Profile 1", "Cache", "p1.bin"], b"123");
+        let p2_gpu = touch(&chrome, &["Profile 2", "GPUCache", "p2.bin"], b"123");
+
+        let cookies = touch(&chrome, &["Default", "Network", "Cookies"], b"secret");
+        let history = touch(&chrome, &["Default", "History"], b"history");
+        let logins = touch(&chrome, &["Default", "Login Data"], b"logins");
+        let ls = touch(&chrome, &["Default", "Local Storage", "ls.ldb"], b"ls");
+        let p1_cookies = touch(&chrome, &["Profile 1", "Network", "Cookies"], b"p1");
+        let non_prof = touch(&chrome, &["System Profile", "Cache", "keep.bin"], b"keep");
+        let other = touch(&chrome, &["Snapshots", "Cache", "keep2.bin"], b"keep2");
+
+        let bases = WinBases {
+            local_app_data: Some(local),
+            ..WinBases::default()
+        };
+        let specs = expand_targets(&bases, None);
+        let spec = specs.iter().find(|s| s.id == "browser.chrome").unwrap();
+        assert_eq!(spec.group, "browsers");
+        assert!(spec.selected);
+        assert!(!spec.needs_admin);
+        assert!(spec.note.is_some());
+        assert_eq!(spec.dirs.len(), 12);
+
+        for keep in [
+            &cookies,
+            &history,
+            &logins,
+            &ls,
+            &p1_cookies,
+            &non_prof,
+            &other,
+        ] {
+            assert!(
+                !spec.dirs.iter().any(|d| keep.starts_with(d)),
+                "must not include {}",
+                keep.display()
+            );
+        }
+
+        let mut freed = 0u64;
+        for d in &spec.dirs {
+            freed += clean_dir_contents(d).freed;
+        }
+        assert!(freed > 0);
+        for gone in [
+            &root_shader,
+            &root_gr,
+            &root_gd,
+            &root_gpu,
+            &def_cache,
+            &def_code,
+            &def_gpu,
+            &def_dg,
+            &def_dw,
+            &guest_cache,
+            &p1_cache,
+            &p2_gpu,
+        ] {
+            assert!(!gone.exists(), "should be deleted: {}", gone.display());
+        }
+        for keep in [
+            &cookies,
+            &history,
+            &logins,
+            &ls,
+            &p1_cookies,
+            &non_prof,
+            &other,
+        ] {
+            assert!(keep.exists(), "must survive clean: {}", keep.display());
+        }
+    }
+
+    #[test]
+    fn test_firefox_only_cache2_and_startup_cache() {
+        let tmp = TempDir::new("firefox");
+        let local = tmp.path().join("Local");
+        let profiles = local.join("Mozilla").join("Firefox").join("Profiles");
+
+        let c1 = touch(&profiles, &["abc.default-release", "cache2", "e1"], b"111");
+        let s1 = touch(
+            &profiles,
+            &["abc.default-release", "startupCache", "s1"],
+            b"222",
+        );
+        let c2 = touch(&profiles, &["xyz.dev", "cache2", "e2"], b"333");
+        let cookies = touch(&profiles, &["abc.default-release", "cookies.sqlite"], b"c");
+        let places = touch(&profiles, &["abc.default-release", "places.sqlite"], b"p");
+        let logins = touch(&profiles, &["abc.default-release", "logins.json"], b"l");
+
+        let bases = WinBases {
+            local_app_data: Some(local),
+            ..WinBases::default()
+        };
+        let specs = expand_targets(&bases, None);
+        let spec = specs.iter().find(|s| s.id == "browser.firefox").unwrap();
+        assert_eq!(spec.group, "browsers");
+        assert_eq!(spec.dirs.len(), 3);
+
+        for d in &spec.dirs {
+            clean_dir_contents(d);
+        }
+        assert!(!c1.exists() && !s1.exists() && !c2.exists());
+        assert!(cookies.exists() && places.exists() && logins.exists());
+    }
+
+    #[test]
+    fn test_inetcache_apps_and_windows_rules() {
+        let tmp = TempDir::new("winrules");
+        let local = tmp.path().join("Local");
+        let roaming = tmp.path().join("Roaming");
+        let sys = tmp.path().join("Windows");
+        let prog = tmp.path().join("ProgramData");
+
+        let ie_file = touch(
+            &local,
+            &["Microsoft", "Windows", "INetCache", "IE", "f.tmp"],
+            b"ie",
+        );
+        let outlook = touch(
+            &local,
+            &[
+                "Microsoft",
+                "Windows",
+                "INetCache",
+                "Content.Outlook",
+                "A1",
+                "doc.docx",
+            ],
+            b"keep",
+        );
+        let mso = touch(
+            &local,
+            &["Microsoft", "Windows", "INetCache", "Content.MSO", "x.xlsx"],
+            b"keep",
+        );
+
+        touch(
+            &prog,
+            &["Microsoft", "Windows", "WER", "ReportArchive", "r1"],
+            b"1",
+        );
+        touch(&sys, &["Logs", "CBS", "cbs.log"], b"1");
+        touch(&local, &["D3DSCache", "s.bin"], b"1");
+        touch(&local, &["NVIDIA", "DXCache", "n.bin"], b"1");
+        touch(&local, &["AMD", "VkCache", "a.bin"], b"1");
+
+        let code_cache = touch(&roaming, &["Code", "CachedData", "d.bin"], b"123");
+        let code_vsix = touch(&roaming, &["Code", "CachedExtensionVSIXs", "v"], b"123");
+        let code_logs = touch(&roaming, &["Code", "logs", "main.log"], b"123");
+        let code_settings = touch(&roaming, &["Code", "User", "settings.json"], b"{}");
+        touch(&roaming, &["discord", "Cache", "dc"], b"1");
+        touch(
+            &local,
+            &["Steam", "htmlcache", "Default", "Cache", "s"],
+            b"1",
+        );
+        // Empty root with no matching cache dirs must be dropped.
+        fs::create_dir_all(local.join("Vivaldi").join("User Data").join("Default")).unwrap();
+
+        let bases = WinBases {
+            system_root: Some(sys),
+            local_app_data: Some(local),
+            app_data: Some(roaming),
+            program_data: Some(prog),
+            ..WinBases::default()
+        };
+        let specs = expand_targets(&bases, None);
+
+        let inet = specs.iter().find(|s| s.id == "win.internetCache").unwrap();
+        assert_eq!(inet.group, "windows");
+        assert_eq!(inet.dirs.len(), 1);
+        assert!(inet.selected && !inet.needs_admin);
+        for d in &inet.dirs {
+            clean_dir_contents(d);
+        }
+        assert!(!ie_file.exists());
+        assert!(outlook.exists() && mso.exists());
+
+        let wer = specs.iter().find(|s| s.id == "win.errorReports").unwrap();
+        assert!(wer.needs_admin && wer.selected);
+        let logs = specs.iter().find(|s| s.id == "win.logs").unwrap();
+        assert!(logs.needs_admin && logs.selected);
+        for id in [
+            "win.shaderCache.directx",
+            "win.shaderCache.nvidia",
+            "win.shaderCache.amd",
+        ] {
+            let s = specs.iter().find(|s| s.id == id).unwrap();
+            assert!(!s.selected && !s.needs_admin);
+            assert_eq!(s.note, Some(SHADER_NOTE));
+        }
+
+        let vscode = specs.iter().find(|s| s.id == "app.vscode").unwrap();
+        assert_eq!(vscode.group, "apps");
+        for d in &vscode.dirs {
+            clean_dir_contents(d);
+        }
+        assert!(!code_cache.exists() && !code_vsix.exists() && !code_logs.exists());
+        assert!(code_settings.exists());
+
+        assert!(specs.iter().any(|s| s.id == "app.discord"));
+        assert!(specs.iter().any(|s| s.id == "app.steam"));
+        assert!(!specs.iter().any(|s| s.id == "browser.vivaldi"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_symlink_inside_root_not_followed() {
+        let tmp = TempDir::new("symlink");
+        let local = tmp.path().join("Local");
+        let victim = tmp.path().join("victim");
+        let precious = touch(&victim, &["precious.txt"], b"keep");
+        let def = local
+            .join("Google")
+            .join("Chrome")
+            .join("User Data")
+            .join("Default");
+        fs::create_dir_all(&def).unwrap();
+        std::os::unix::fs::symlink(&victim, def.join("Cache")).unwrap();
+
+        let bases = WinBases {
+            local_app_data: Some(local),
+            ..WinBases::default()
+        };
+        let specs = expand_targets(&bases, None);
+        assert!(!specs.iter().any(|s| s.id == "browser.chrome"));
+        assert!(precious.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_junction_inside_root_not_followed() {
+        use std::process::Command;
+
+        let tmp = TempDir::new("junction");
+        let local = tmp.path().join("Local");
+        let victim = tmp.path().join("victim");
+        let precious = touch(&victim, &["precious.txt"], b"keep");
+        let def = local
+            .join("Google")
+            .join("Chrome")
+            .join("User Data")
+            .join("Default");
+        fs::create_dir_all(&def).unwrap();
+        let link = def.join("Cache");
+        let status = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &victim.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let bases = WinBases {
+            local_app_data: Some(local),
+            ..WinBases::default()
+        };
+        let specs = expand_targets(&bases, None);
+        assert!(!specs.iter().any(|s| s.id == "browser.chrome"));
+        assert!(precious.exists());
+        let _ = fs::remove_dir(&link);
+    }
 }

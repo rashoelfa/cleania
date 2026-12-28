@@ -99,11 +99,15 @@ The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start 
 
 | Group | What it cleans |
 | --- | --- |
-| Windows | Your temp folder, crash dumps and the Recycle Bin (off by default). With admin rights, also system temp files and Windows Update downloads |
+| Windows | Your temp folder, crash dumps, Internet cache, GPU shader caches (off by default) and the Recycle Bin (off by default). With admin rights, also system temp files, Windows Update downloads, error reports and CBS/DISM logs |
+| Browsers | Disposable caches for Google Chrome, Microsoft Edge, Brave, Vivaldi and Firefox |
+| Applications | Disposable caches for Discord, Slack, Visual Studio Code and Steam |
 | WSL2 | apt cache, system logs older than 7 days, `/tmp` and `/var/tmp` files unused for 7 days, then `fstrim` |
 | WSL2 disks | Shuts down WSL and compacts each `ext4.vhdx` so `C:` gets the space back (needs admin rights; closes open WSL windows) |
 | Developer | Build folders such as `node_modules`, `target`, `.venv` and `.next` under project folders you add, plus npm, pip, Cargo, pnpm and uv caches |
 | Docker | `docker system prune -af`. Your volumes are kept |
+
+Browser and app cleaning only removes disposable caches. Cookies, history, logins and saved sessions are never touched. Close browsers and apps before cleaning; files in use are skipped.
 
 Settings are saved to `%LOCALAPPDATA%\cleania\settings.json`.
 

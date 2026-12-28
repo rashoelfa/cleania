@@ -297,12 +297,27 @@ fn scan_inner(
     });
 
     let mut groups = Vec::new();
-    if !win_items.is_empty() {
-        groups.push(Group {
-            id: "windows".into(),
-            title: "Windows".into(),
-            items: win_items,
-        });
+    let (mut windows, mut browsers, mut apps) = (Vec::new(), Vec::new(), Vec::new());
+    for (gid, item) in win_items {
+        match gid {
+            "windows" => windows.push(item),
+            "browsers" => browsers.push(item),
+            "apps" => apps.push(item),
+            _ => {}
+        }
+    }
+    for (gid, title, items) in [
+        ("windows", "Windows", windows),
+        ("browsers", "Browsers", browsers),
+        ("apps", "Applications", apps),
+    ] {
+        if !items.is_empty() {
+            groups.push(Group {
+                id: gid.into(),
+                title: title.into(),
+                items,
+            });
+        }
     }
     for g in wsl_scan.groups {
         if !g.items.is_empty() {
@@ -411,7 +426,7 @@ pub fn clean(report: &ScanReport, ids: &[String], mut on_item: impl FnMut(ItemEv
                     "dev" => dev::clean_dev_item(item, &prot, &mut homes),
                     "caches" => dev::clean_cache_item(item, &prot, &mut homes),
                     "docker" => dev::clean_docker_item(item),
-                    "windows" => win::clean_item(item),
+                    "windows" | "browsers" | "apps" => win::clean_item(item),
                     "vmdisks" => dev::clean_vmdisk_item(item, &prot),
                     id if id.starts_with("wsl:") => wsl::clean_item(item),
                     _ => err_result(&item.id, format!("unknown group: {}", group.id)),
@@ -427,13 +442,15 @@ pub fn clean(report: &ScanReport, ids: &[String], mut on_item: impl FnMut(ItemEv
         }
     };
 
-    // Execution order: custom -> dev -> caches (pnpm prune last) -> docker -> windows -> wsl -> vmdisks
+    // Execution order: custom -> dev -> caches (pnpm prune last) -> docker -> windows -> browsers -> apps -> wsl -> vmdisks
     run_group("custom", None);
     run_group("dev", None);
     run_group("caches", Some(false));
     run_group("caches", Some(true));
     run_group("docker", None);
     run_group("windows", None);
+    run_group("browsers", None);
+    run_group("apps", None);
     run_group("wsl:", None);
     run_group("vmdisks", None);
 
