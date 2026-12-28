@@ -16,6 +16,7 @@ struct Args {
     skip_wsl: bool,
     skip_compact: bool,
     recycle_bin: bool,
+    browsers: bool,
     paths: Vec<String>,
     dev_roots: Vec<String>,
     dev_caches: bool,
@@ -25,7 +26,7 @@ struct Args {
     help: bool,
 }
 
-const USAGE: &str = "Usage: cleania.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
+const USAGE: &str = "Usage: cleania.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] [--browsers] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
 
 fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, String> {
     let mut parsed = Args::default();
@@ -38,6 +39,7 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
             "--skip-wsl" => parsed.skip_wsl = true,
             "--skip-compact" => parsed.skip_compact = true,
             "--recycle-bin" => parsed.recycle_bin = true,
+            "--browsers" => parsed.browsers = true,
             "--dev-caches" => parsed.dev_caches = true,
             "--docker" => parsed.docker = true,
             "--install" => parsed.install = true,
@@ -60,6 +62,7 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
         || parsed.skip_wsl
         || parsed.skip_compact
         || parsed.recycle_bin
+        || parsed.browsers
         || parsed.dev_caches
         || parsed.docker
         || parsed.help
@@ -141,10 +144,16 @@ fn run() -> Result<(), (u8, String)> {
         skip_windows: args.skip_windows,
         skip_wsl: args.skip_wsl,
     };
+    let scan = |known_distros: Option<&[wsl::Distro]>| {
+        let mut report = engine::scan_with_validated(&opts, known_distros, validated);
+        if args.browsers {
+            select_browsers(&mut report);
+        }
+        report
+    };
 
     if args.json {
-        let report =
-            engine::scan_with_validated(&opts, strict.then_some(distros.as_slice()), validated);
+        let report = scan(strict.then_some(distros.as_slice()));
         let json = serde_json::to_string_pretty(&report)
             .map_err(|e| (1, format!("JSON serialization failed: {e}")))?;
         println!("{json}");
@@ -159,8 +168,7 @@ fn run() -> Result<(), (u8, String)> {
 
     if !args.apply {
         println!("DRY RUN - pass --apply to actually clean");
-        report =
-            engine::scan_with_validated(&opts, strict.then_some(distros.as_slice()), validated);
+        report = scan(strict.then_some(distros.as_slice()));
         println!(
             "C: free (start): {}",
             if report.drive.total_bytes > 0 {
@@ -196,7 +204,7 @@ fn run() -> Result<(), (u8, String)> {
         );
         unreg_bytes = wsl::unregister_distros(&args.unregister, &mut distros, true);
         let known_distros = (strict && args.unregister.is_empty()).then_some(distros.as_slice());
-        report = engine::scan_with_validated(&opts, known_distros, validated);
+        report = scan(known_distros);
 
         let mut ids = Vec::new();
         let mut item_lookup: HashMap<&str, (&str, &Item)> = HashMap::new();
@@ -327,6 +335,14 @@ fn run() -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn select_browsers(report: &mut ScanReport) {
+    for g in report.groups.iter_mut().filter(|g| g.id == "browsers") {
+        for item in &mut g.items {
+            item.selected = true;
+        }
+    }
+}
+
 fn selected_win_bytes(report: &ScanReport, recycle_bin: bool) -> u64 {
     report
         .groups
@@ -432,7 +448,11 @@ fn print_dry_run(args: &Args, report: &ScanReport) {
                     if item.selected {
                         println!("  {}  {}", item.location, fmt_size(item.bytes));
                     } else {
-                        println!("  {}  {} (skipped)", item.location, fmt_size(item.bytes));
+                        println!(
+                            "  {}  {} (skipped; pass --browsers to clean)",
+                            item.location,
+                            fmt_size(item.bytes)
+                        );
                     }
                 }
             }
@@ -564,6 +584,7 @@ mod tests {
                 "--skip-wsl",
                 "--skip-compact",
                 "--recycle-bin",
+                "--browsers",
                 "--path",
                 "C:\\tmp",
                 "--path",
@@ -582,6 +603,7 @@ mod tests {
                 skip_wsl: true,
                 skip_compact: true,
                 recycle_bin: true,
+                browsers: true,
                 paths: vec!["C:\\tmp".into(), "wsl:Ubuntu:/tmp/a".into()],
                 dev_roots: vec!["C:\\code".into()],
                 dev_caches: true,
@@ -610,12 +632,34 @@ mod tests {
             &["--install", "--apply"][..],
             &["--install", "--skip-windows"],
             &["--install", "--json"],
+            &["--install", "--browsers"],
             &["--json", "--apply"],
             &["--bogus"],
             &["--path"],
         ] {
             assert!(parse_args(bad.iter().copied()).is_err());
         }
+    }
+
+    #[test]
+    fn test_select_browsers_only_ticks_browsers() {
+        let mut report: ScanReport =
+            serde_json::from_str(include_str!("../docs/sample-report.json")).unwrap();
+        let before = report.clone();
+        select_browsers(&mut report);
+        for (g, old) in report.groups.iter().zip(&before.groups) {
+            if g.id == "browsers" {
+                assert!(old.items.iter().all(|i| !i.selected));
+                assert!(g.items.iter().all(|i| i.selected));
+            } else {
+                assert_eq!(g, old);
+            }
+        }
+        let browser_bytes = 684_195_840 + 312_475_648 + 198_180_864;
+        assert_eq!(
+            selected_win_bytes(&report, false),
+            selected_win_bytes(&before, false) + browser_bytes
+        );
     }
 
     #[test]
