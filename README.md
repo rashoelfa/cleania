@@ -100,7 +100,7 @@ The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start 
 | Group | What it cleans |
 | --- | --- |
 | Windows | Your temp folder, crash dumps, Internet cache, GPU shader caches (off by default) and the Recycle Bin (off by default). With admin rights, also system temp files, Windows Update downloads, error reports and CBS/DISM logs |
-| Browsers | Disposable caches for Google Chrome, Microsoft Edge, Brave, Vivaldi and Firefox (off by default, so the command line lists them but doesn't clean them) |
+| Browsers | Disposable caches for Google Chrome, Microsoft Edge, Brave, Vivaldi and Firefox (off by default; on the command line, add `--browsers`) |
 | Applications | Disposable caches for Discord, Slack, Visual Studio Code and Steam |
 | WSL2 | apt cache, system logs older than 7 days, `/tmp` and `/var/tmp` files unused for 7 days, then `fstrim` |
 | WSL2 disks | Shuts down WSL and compacts each `ext4.vhdx` so `C:` gets the space back (needs admin rights; closes open WSL windows) |
@@ -142,7 +142,7 @@ Cleania checks every delete before it happens:
 
 ```powershell
 .\cleania.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] `
-  [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] `
+  [--browsers] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] `
   [--unregister <distro>]... [--install] [-h|--help]
 ```
 
