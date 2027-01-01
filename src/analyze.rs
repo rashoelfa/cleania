@@ -160,6 +160,7 @@ impl Node {
 #[derive(Debug)]
 pub struct Tree {
     root_path: PathBuf,
+    canon_root: PathBuf,
     nodes: Vec<Node>,
     exts: Vec<Box<str>>,
     used_mft: bool,
@@ -762,6 +763,7 @@ pub(crate) fn build_tree_bfs<K>(
     exts.shrink_to_fit();
 
     Ok(Tree {
+        canon_root: root_path.clone(),
         root_path,
         nodes,
         exts,
@@ -817,6 +819,19 @@ fn flatten_and_aggregate(
 /// Returns `Err("scan cancelled")` if `cancel` becomes `true`, or an error string if `root`
 /// cannot be accessed or exceeds the `u32` node limit.
 pub fn scan(
+    root: &Path,
+    cancel: &AtomicBool,
+    on_progress: impl Fn(&ScanProgress) + Sync,
+) -> Result<Tree, String> {
+    let canon_root = util::canon_win(&root.to_string_lossy());
+    let mut tree = scan_tree(root, cancel, on_progress)?;
+    if let Some(canon) = canon_root {
+        tree.canon_root = PathBuf::from(canon);
+    }
+    Ok(tree)
+}
+
+fn scan_tree(
     root: &Path,
     cancel: &AtomicBool,
     on_progress: impl Fn(&ScanProgress) + Sync,
@@ -906,6 +921,13 @@ impl Tree {
     #[must_use]
     pub fn root_path(&self) -> &Path {
         &self.root_path
+    }
+
+    /// Where the root really was when it was scanned. Deletes are checked against this, so a root
+    /// replaced by a junction after the scan can't redirect them.
+    #[must_use]
+    pub fn canon_root(&self) -> &Path {
+        &self.canon_root
     }
 
     /// Whether this tree came from reading the NTFS MFT directly.
@@ -1623,6 +1645,8 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
 
 /// Delete a file or directory under `root` after verifying [`check_deletable`].
 ///
+/// `canon_root` is where `root` resolved to during the scan ([`Tree::canon_root`]).
+///
 /// When `permanent` is `false`, moves the target to the OS Recycle Bin via `trash::delete`.
 /// When `permanent` is `true`, deletes directly without following symlinks, junctions, or mount
 /// points.
@@ -1633,6 +1657,7 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
 /// verification fails, or deletion fails.
 pub fn delete_path(
     root: &Path,
+    canon_root: &Path,
     path: &Path,
     permanent: bool,
     prot: &util::ProtectedWin,
@@ -1655,9 +1680,7 @@ pub fn delete_path(
 
     #[cfg(windows)]
     {
-        let canon_root = util::canon_win(&root.to_string_lossy())
-            .ok_or_else(|| format!("does not exist or cannot access: {}", root.display()))?;
-        let expected = PathBuf::from(&canon_root).join(rel);
+        let expected = canon_root.join(rel);
         let check_final_depth = |resolved: &str| {
             let min_comps = if resolved.starts_with(r"\\") { 3 } else { 2 };
             util::check_win_depth(resolved, prot, min_comps)
@@ -1688,21 +1711,19 @@ pub fn delete_path(
                 .ok_or_else(|| format!("cannot determine name of {}", path.display()))?;
             let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
             let allow_root_reparse = rel_parent.as_os_str().is_empty();
-            let expected_parent = if allow_root_reparse {
-                PathBuf::from(&canon_root)
-            } else {
-                PathBuf::from(&canon_root).join(rel_parent)
-            };
+            let expected_parent = canon_root.join(rel_parent);
             let _parent_lock = crate::safe_delete::lock_parent_dir(
                 parent,
                 &expected_parent,
                 allow_root_reparse,
+                crate::win::is_admin(),
                 |final_parent| {
                     let final_target = PathBuf::from(final_parent).join(name);
                     check_final_depth(&final_target.to_string_lossy())
                 },
             )?;
-            // Does not cover swapping the target leaf itself or entries inside it before or during path-based trash::delete.
+            // trash::delete works by path; the lock keeps that path pointing at this parent. The item
+            // itself can still be replaced, but only by something else from the same folder.
             trash::delete(&expected)
                 .map_err(|e| format!("failed to move {} to trash: {e}", path.display()))?;
         }
@@ -1711,6 +1732,7 @@ pub fn delete_path(
 
     #[cfg(not(windows))]
     {
+        let _ = canon_root;
         fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
 
         if permanent {
@@ -2065,11 +2087,13 @@ mod tests {
 
         let target = fixture.path().join("alpha/diff_same.txt");
         assert!(target.exists());
-        delete_path(fixture.path(), &target, true, &prot).expect("permanent delete fixture file");
+        let canon = PathBuf::from(util::canon_win(&fixture.path().to_string_lossy()).unwrap());
+        delete_path(fixture.path(), &canon, &target, true, &prot)
+            .expect("permanent delete fixture file");
         assert!(!target.exists());
 
         #[cfg(not(windows))]
-        assert!(delete_path(fixture.path(), Path::new("/"), true, &prot).is_err());
+        assert!(delete_path(fixture.path(), fixture.path(), Path::new("/"), true, &prot).is_err());
     }
 
     #[test]
@@ -2295,7 +2319,7 @@ mod tests {
         symlink(&target_dir, victim.join("link_dir")).expect("symlink dir");
         symlink(&target_file, victim.join("link_file")).expect("symlink file");
 
-        delete_path(root, &victim, true, &empty_prot()).expect("delete victim dir");
+        delete_path(root, root, &victim, true, &empty_prot()).expect("delete victim dir");
 
         assert!(!victim.exists());
         assert_eq!(

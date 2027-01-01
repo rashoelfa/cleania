@@ -320,9 +320,13 @@ pub fn run_cmd(program: &str, args: &[&str]) -> CmdResult {
 }
 
 pub fn strip_win_verbatim(raw: &str) -> String {
-    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    let starts = |n: usize, prefix: &str| {
+        raw.get(..n)
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    if starts(8, r"\\?\UNC\") {
         format!(r"\\{}", &raw[8..])
-    } else if raw.len() >= 4 && raw[..4].eq_ignore_ascii_case(r"\\?\") {
+    } else if starts(4, r"\\?\") {
         raw[4..].to_string()
     } else {
         raw.to_string()
@@ -640,5 +644,18 @@ pub fn target_display(t: &Target) -> String {
     match t {
         Target::Win(p) => p.to_string_lossy().into_owned(),
         Target::Wsl { distro, path } => format!("wsl:{distro}:{path}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_win_verbatim_handles_non_ascii_paths() {
+        assert_eq!(strip_win_verbatim(r"D:\Données\x"), r"D:\Données\x");
+        assert_eq!(strip_win_verbatim("日本語"), "日本語");
+        assert_eq!(strip_win_verbatim(r"\\?\D:\é"), r"D:\é");
+        assert_eq!(strip_win_verbatim(r"\\?\unc\srv\é"), r"\\srv\é");
     }
 }
