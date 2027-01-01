@@ -5,6 +5,7 @@ import type {
   CleanResponse,
   CompactEvent,
   CompactResponse,
+  DeleteProgress,
   DeleteReport,
   DriveView,
   ExportReport,
@@ -150,12 +151,19 @@ export async function analyzeSearch(
 
 export async function analyzeDelete(
   ids: NodeId[],
-  permanent: boolean
+  permanent: boolean,
+  onProgress: (p: DeleteProgress) => void
 ): Promise<DeleteReport> {
   if (!isTauriHost()) {
-    return (await getMock()).analyze_delete({ ids, permanent });
+    return (await getMock()).analyze_delete({ ids, permanent, onProgress });
   }
-  return invoke<DeleteReport>("analyze_delete", { ids, permanent });
+  const channel = new Channel<DeleteProgress>();
+  channel.onmessage = onProgress;
+  return invoke<DeleteReport>("analyze_delete", {
+    ids,
+    permanent,
+    onProgress: channel,
+  });
 }
 
 export async function analyzeRescan(

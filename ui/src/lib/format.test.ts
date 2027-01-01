@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   formatBytes,
+  formatDeleteProgressText,
+  formatDeleteToast,
   formatPercent,
   shortPathLabel,
   truncateMiddle,
@@ -54,5 +56,108 @@ describe("truncateMiddle & shortPathLabel", () => {
       "DATA/Projects"
     );
     expect(shortPathLabel("C:\\Users\\me\\Projects")).toBe("me\\Projects");
+  });
+});
+
+describe("formatDeleteProgressText", () => {
+  it("uses indeterminate copy for a single item", () => {
+    expect(formatDeleteProgressText(0, 1, true)).toBe("Deleting…");
+    expect(formatDeleteProgressText(0, 1, false)).toBe(
+      "Moving to the Recycle Bin…"
+    );
+  });
+
+  it("shows 1-based item progress for multiple items", () => {
+    expect(formatDeleteProgressText(0, 12, true)).toBe("Deleting 1 of 12");
+    expect(formatDeleteProgressText(2, 12, true)).toBe("Deleting 3 of 12");
+    expect(formatDeleteProgressText(2, 12, false)).toBe(
+      "Moving 3 of 12 to the Recycle Bin"
+    );
+    expect(formatDeleteProgressText(11, 12, true)).toBe("Deleting 12 of 12");
+  });
+});
+
+describe("formatDeleteToast", () => {
+  const GB = 1024 * 1024 * 1024;
+
+  it("formats stopped toasts with info intent", () => {
+    expect(
+      formatDeleteToast({
+        succeeded: 3,
+        total: 12,
+        freedBytes: Math.round(1.2 * GB),
+        permanent: true,
+        cancelled: true,
+      })
+    ).toEqual({
+      intent: "info",
+      title: "Stopped. Deleted 3 of 12 items. Freed 1.2 GB.",
+    });
+
+    expect(
+      formatDeleteToast({
+        succeeded: 3,
+        total: 12,
+        freedBytes: Math.round(1.2 * GB),
+        permanent: false,
+        cancelled: true,
+      })
+    ).toEqual({
+      intent: "info",
+      title:
+        "Stopped. Moved 3 of 12 items (1.2 GB) to the Recycle Bin. Empty it to free the space.",
+    });
+
+    expect(
+      formatDeleteToast({
+        succeeded: 0,
+        total: 12,
+        freedBytes: 0,
+        permanent: true,
+        cancelled: true,
+      })
+    ).toEqual({
+      intent: "info",
+      title: "Stopped. Nothing was deleted.",
+    });
+  });
+
+  it("formats completed toasts with success intent and omits empty non-cancelled", () => {
+    expect(
+      formatDeleteToast({
+        succeeded: 1,
+        total: 1,
+        freedBytes: Math.round(1.2 * GB),
+        permanent: true,
+        cancelled: false,
+      })
+    ).toEqual({
+      intent: "success",
+      title: "Deleted 1 item. Freed 1.2 GB.",
+    });
+
+    expect(
+      formatDeleteToast({
+        succeeded: 2,
+        total: 2,
+        freedBytes: Math.round(1.2 * GB),
+        permanent: false,
+        cancelled: false,
+      })
+    ).toEqual({
+      intent: "success",
+      title:
+        "Moved 2 items (1.2 GB) to the Recycle Bin. Empty it to free the space.",
+    });
+
+    expect(
+      formatDeleteToast({
+        succeeded: 0,
+        total: 2,
+        freedBytes: 0,
+        permanent: true,
+        cancelled: false,
+      })
+    ).toBeNull();
   });
 });

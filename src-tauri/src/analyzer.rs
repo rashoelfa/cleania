@@ -30,12 +30,22 @@ pub struct DeleteResult {
     pub error: Option<String>,
 }
 
+/// Progress update emitted before deleting each item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteProgress {
+    pub done: u32,
+    pub total: u32,
+    pub current: String,
+}
+
 /// Batch deletion results paired with the updated root node summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteReport {
     pub results: Vec<DeleteResult>,
     pub root: NodeView,
+    pub cancelled: bool,
 }
 
 /// Outcome of rescanning one folder inside the active tree.
@@ -83,26 +93,63 @@ fn build_delete_protection() -> util::ProtectedWin {
 }
 
 pub(crate) fn delete_items_in_tree(
-    tree: &mut Tree,
+    tree_lock: &RwLock<Option<Tree>>,
     ids: &[NodeId],
     permanent: bool,
     prot: &util::ProtectedWin,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(DeleteProgress),
 ) -> Result<DeleteReport, String> {
-    let root_id = tree.root();
+    let total = u32::try_from(ids.len()).unwrap_or(u32::MAX);
     let mut results = Vec::with_capacity(ids.len());
+    let mut cancelled = false;
 
-    for &id in ids {
-        let Some(path) = tree.path(id) else {
+    for (idx, &id) in ids.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+
+        let item = {
+            let lock = tree_lock
+                .read()
+                .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
+            let tree = lock
+                .as_ref()
+                .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
+            let root_id = tree.root();
+            tree.path(id).map(|path| {
+                (
+                    id == root_id,
+                    path,
+                    tree.root_path().to_path_buf(),
+                    tree.canon_root().to_path_buf(),
+                )
+            })
+        };
+
+        let path_str = item
+            .as_ref()
+            .map(|(_, path, _, _)| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        on_progress(DeleteProgress {
+            done: u32::try_from(idx).unwrap_or(u32::MAX),
+            total,
+            current: path_str.clone(),
+        });
+
+        let Some((is_root, path, root_path, canon_root)) = item else {
             results.push(DeleteResult {
                 id,
-                path: String::new(),
+                path: path_str,
                 freed_bytes: 0,
                 error: Some("Item no longer exists.".to_string()),
             });
             continue;
         };
-        let path_str = path.to_string_lossy().into_owned();
-        if id == root_id {
+
+        if is_root {
             results.push(DeleteResult {
                 id,
                 path: path_str,
@@ -113,9 +160,18 @@ pub(crate) fn delete_items_in_tree(
             });
             continue;
         }
-        match analyze::delete_path(tree.root_path(), tree.canon_root(), &path, permanent, prot) {
+
+        match analyze::delete_path(&root_path, &canon_root, &path, permanent, prot) {
             Ok(()) => {
-                let freed_bytes = tree.remove(id);
+                let freed_bytes = {
+                    let mut lock = tree_lock
+                        .write()
+                        .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
+                    let tree = lock
+                        .as_mut()
+                        .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
+                    tree.remove(id)
+                };
                 results.push(DeleteResult {
                     id,
                     path: path_str,
@@ -134,10 +190,21 @@ pub(crate) fn delete_items_in_tree(
         }
     }
 
-    let root = tree
-        .view(root_id)
-        .ok_or_else(|| "Scanned tree has no root node.".to_string())?;
-    Ok(DeleteReport { results, root })
+    let root = {
+        let lock = tree_lock
+            .read()
+            .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
+        let tree = lock
+            .as_ref()
+            .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
+        tree.view(tree.root())
+            .ok_or_else(|| "Scanned tree has no root node.".to_string())?
+    };
+    Ok(DeleteReport {
+        results,
+        root,
+        cancelled,
+    })
 }
 
 /// Scan a directory tree and store it as the active analyzer tree.
@@ -170,7 +237,7 @@ pub async fn analyze_scan(
     .map_err(|e| format!("Task failed: {e}"))?
 }
 
-/// Signal the active analyzer scan to stop.
+/// Signal the active analyzer scan or delete to stop.
 #[tauri::command]
 pub fn analyze_cancel(state: State<'_, AnalyzerState>) -> Result<(), String> {
     state.cancel.store(true, Ordering::Relaxed);
@@ -251,10 +318,13 @@ pub async fn analyze_search(
 pub async fn analyze_delete(
     ids: Vec<NodeId>,
     permanent: bool,
+    on_progress: Channel<DeleteProgress>,
     state: State<'_, AnalyzerState>,
 ) -> Result<DeleteReport, String> {
     let guard = BusyGuard::try_acquire(&state.busy)?;
+    state.cancel.store(false, Ordering::Relaxed);
     let tree_lock = Arc::clone(&state.tree);
+    let cancel = Arc::clone(&state.cancel);
 
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
@@ -267,13 +337,9 @@ pub async fn analyze_delete(
             }
         }
         let prot = build_delete_protection();
-        let mut lock = tree_lock
-            .write()
-            .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
-        let tree = lock
-            .as_mut()
-            .ok_or_else(|| "No scan results available. Scan first.".to_string())?;
-        delete_items_in_tree(tree, &ids, permanent, &prot)
+        delete_items_in_tree(&tree_lock, &ids, permanent, &prot, &cancel, |p| {
+            let _ = on_progress.send(p);
+        })
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))?
@@ -521,20 +587,31 @@ mod tests {
         fs::write(&file_a, vec![7u8; 64]).unwrap();
 
         let cancel = AtomicBool::new(false);
-        let mut tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
+        let tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
         let root_id = tree.root();
         let children = tree.children(root_id);
         let file_id = children[0].id;
         let expected_freed = children[0].allocated;
         let bogus_id = 9999;
 
+        let tree_lock = RwLock::new(Some(tree));
+        let mut progress = Vec::new();
         let report = delete_items_in_tree(
-            &mut tree,
+            &tree_lock,
             &[root_id, bogus_id, file_id],
             true,
             &empty_prot(),
+            &cancel,
+            |p| progress.push(p),
         )
         .unwrap();
+
+        assert!(!report.cancelled);
+        assert_eq!(progress.len(), 3);
+        assert_eq!(progress[0].done, 0);
+        assert_eq!(progress[0].total, 3);
+        assert_eq!(progress[2].done, 2);
+        assert_eq!(progress[2].total, 3);
 
         assert_eq!(report.results.len(), 3);
         assert_eq!(
@@ -565,17 +642,163 @@ mod tests {
         fs::write(&file_in_prot, vec![1u8; 32]).unwrap();
 
         let cancel = AtomicBool::new(false);
-        let mut tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
+        let tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
         let prot_node_id = tree.children(tree.root())[0].id;
+        let tree_lock = RwLock::new(Some(tree));
 
         // Deleting a non-existent path on disk after removing it out-of-band fails delete_path
         // and must leave the node intact in the Tree.
         fs::remove_dir_all(&protected_dir).unwrap();
-        let report = delete_items_in_tree(&mut tree, &[prot_node_id], true, &empty_prot()).unwrap();
+        let report = delete_items_in_tree(
+            &tree_lock,
+            &[prot_node_id],
+            true,
+            &empty_prot(),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
 
+        assert!(!report.cancelled);
         assert_eq!(report.results.len(), 1);
         assert!(report.results[0].error.is_some());
-        assert!(tree.view(prot_node_id).is_some());
+        assert!(
+            tree_lock
+                .read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .view(prot_node_id)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn test_delete_cancel_after_first_item() {
+        let dir = TempDirGuard::new("del_cancel");
+        let file_a = dir.0.join("a.bin");
+        let file_b = dir.0.join("b.bin");
+        fs::write(&file_a, vec![1u8; 64]).unwrap();
+        fs::write(&file_b, vec![2u8; 128]).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
+        let children = tree.children(tree.root());
+        let id_a = children.iter().find(|c| c.name == "a.bin").unwrap().id;
+        let id_b = children.iter().find(|c| c.name == "b.bin").unwrap().id;
+        let tree_lock = RwLock::new(Some(tree));
+
+        let report = delete_items_in_tree(
+            &tree_lock,
+            &[id_a, id_b],
+            true,
+            &empty_prot(),
+            &cancel,
+            |p| {
+                if p.done == 0 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap();
+
+        assert!(report.cancelled);
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(report.results[0].id, id_a);
+        assert_eq!(report.results[0].error, None);
+        assert!(!file_a.exists());
+        assert!(file_b.exists());
+        {
+            let guard = tree_lock.read().unwrap();
+            let tree = guard.as_ref().unwrap();
+            assert!(tree.view(id_a).is_none());
+            assert!(tree.view(id_b).is_some());
+        }
+
+        // Setting cancel during the last (only) item leaves nothing undone -> cancelled == false.
+        cancel.store(false, Ordering::Relaxed);
+        let last_report =
+            delete_items_in_tree(&tree_lock, &[id_b], true, &empty_prot(), &cancel, |_| {
+                cancel.store(true, Ordering::Relaxed)
+            })
+            .unwrap();
+        assert!(!last_report.cancelled);
+        assert_eq!(last_report.results.len(), 1);
+        assert!(!file_b.exists());
+    }
+
+    #[test]
+    fn test_delete_tree_readable_during_progress_callback() {
+        let dir = TempDirGuard::new("del_lock");
+        let file_a = dir.0.join("a.bin");
+        let file_b = dir.0.join("b.bin");
+        fs::write(&file_a, vec![3u8; 64]).unwrap();
+        fs::write(&file_b, vec![4u8; 64]).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
+        let ids: Vec<NodeId> = tree
+            .children(tree.root())
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        let tree_lock = RwLock::new(Some(tree));
+
+        let mut reads_ok = 0usize;
+        let report = delete_items_in_tree(&tree_lock, &ids, true, &empty_prot(), &cancel, |_| {
+            let guard = tree_lock
+                .try_read()
+                .expect("tree lock must not be write-locked during delete");
+            assert!(guard.as_ref().is_some());
+            reads_ok += 1;
+        })
+        .unwrap();
+
+        assert_eq!(reads_ok, 2);
+        assert!(!report.cancelled);
+        assert_eq!(report.results.len(), 2);
+        assert!(!file_a.exists());
+        assert!(!file_b.exists());
+    }
+
+    #[test]
+    fn test_delete_parent_and_child_selected_together() {
+        let dir = TempDirGuard::new("del_parent_child");
+        let folder = dir.0.join("folder");
+        fs::create_dir_all(&folder).unwrap();
+        let child_file = folder.join("child.bin");
+        fs::write(&child_file, vec![5u8; 64]).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let tree = analyze::scan(&dir.0, &cancel, |_| {}).unwrap();
+        let parent_id = tree.children(tree.root())[0].id;
+        let child_id = tree.children(parent_id)[0].id;
+        let tree_lock = RwLock::new(Some(tree));
+
+        let report = delete_items_in_tree(
+            &tree_lock,
+            &[parent_id, child_id],
+            true,
+            &empty_prot(),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+
+        assert!(!report.cancelled);
+        assert_eq!(report.results.len(), 2);
+        assert_eq!(report.results[0].id, parent_id);
+        assert_eq!(report.results[0].error, None);
+        assert!(report.results[0].freed_bytes >= 64);
+        assert_eq!(report.results[1].id, child_id);
+        assert_eq!(
+            report.results[1].error.as_deref(),
+            Some("Item no longer exists.")
+        );
+        assert_eq!(report.results[1].freed_bytes, 0);
+        assert!(!folder.exists());
+        assert_eq!(report.root.size, 0);
+        assert_eq!(report.root.allocated, 0);
     }
 
     #[test]
