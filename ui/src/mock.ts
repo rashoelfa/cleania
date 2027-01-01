@@ -5,6 +5,7 @@ import type {
   CleanResult,
   CompactEvent,
   CompactResponse,
+  DeleteProgress,
   DeleteReport,
   DeleteResult,
   DriveInfo,
@@ -719,13 +720,37 @@ function removeSubtree(id: NodeId): void {
 export async function analyze_delete(args: {
   ids: NodeId[];
   permanent: boolean;
+  onProgress: (p: DeleteProgress) => void;
 }): Promise<DeleteReport> {
-  await sleep(180);
+  const token = ++cancelToken;
+  const total = args.ids.length;
   const results: DeleteResult[] = [];
-  for (const id of args.ids) {
+  let cancelled = false;
+
+  for (let i = 0; i < args.ids.length; i += 1) {
+    if (token !== cancelToken) {
+      cancelled = true;
+      break;
+    }
+    const id = args.ids[i];
     const node = nodes.get(id);
+    args.onProgress({
+      done: i,
+      total,
+      current: node?.path ?? "",
+    });
+    await sleep(180);
     if (!node) {
       results.push({ id, path: "", freedBytes: 0, error: "Item no longer exists." });
+      continue;
+    }
+    if (id === rootId) {
+      results.push({
+        id,
+        path: node.path,
+        freedBytes: 0,
+        error: "Can't delete the scanned folder itself. Scan its parent instead.",
+      });
       continue;
     }
     if (isProtectedPath(node.path)) {
@@ -745,7 +770,7 @@ export async function analyze_delete(args: {
 
   recomputeSubtree(rootId);
   const root = nodes.get(rootId)!;
-  return { results, root: toNodeView(root) };
+  return { results, root: toNodeView(root), cancelled };
 }
 
 function reassignDescendantIds(parentId: NodeId): void {

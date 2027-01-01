@@ -249,8 +249,14 @@ function ShellInner({
   onToast,
 }: ShellInnerProps) {
   const styles = useStyles();
-  const { pendingDelete, deleting, cancelDelete, confirmDelete, scanCount } =
-    useAnalyzer();
+  const {
+    pendingDelete,
+    deleting,
+    cancelDelete,
+    confirmDelete,
+    stopDelete,
+    scanCount,
+  } = useAnalyzer();
 
   const [page, setPage] = useState<NavPage>("analyze");
   const [cleanerVisited, setCleanerVisited] = useState(false);
@@ -396,6 +402,7 @@ function ShellInner({
         deleting={deleting}
         onCancel={cancelDelete}
         onConfirm={() => void confirmDelete()}
+        onStop={() => void stopDelete()}
       />
     </div>
   );

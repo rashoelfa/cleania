@@ -8,6 +8,7 @@ import {
   DialogTitle,
   MessageBar,
   MessageBarBody,
+  ProgressBar,
   Spinner,
   Text,
   makeStyles,
@@ -16,8 +17,11 @@ import {
   tokens,
   typographyStyles,
 } from "@fluentui/react-components";
-import { formatBytes } from "../lib/format";
-import type { PendingDelete } from "../state/AnalyzerContext";
+import { formatBytes, formatDeleteProgressText } from "../lib/format";
+import {
+  useDeleteProgress,
+  type PendingDelete,
+} from "../state/AnalyzerContext";
 
 const useStyles = makeStyles({
   title: {
@@ -62,6 +66,29 @@ const useStyles = makeStyles({
     color: tokens.colorNeutralForeground3,
     marginTop: tokens.spacingVerticalXXS,
   },
+  progressBox: {
+    display: "flex",
+    flexDirection: "column",
+    rowGap: tokens.spacingVerticalXS,
+    minWidth: 0,
+  },
+  progressText: {
+    display: "flex",
+    flexDirection: "column",
+    rowGap: tokens.spacingVerticalXXS,
+    minWidth: 0,
+  },
+  progressStatus: {
+    ...typographyStyles.body1,
+    fontVariantNumeric: "tabular-nums",
+  },
+  progressPath: {
+    ...typographyStyles.caption1,
+    color: tokens.colorNeutralForeground2,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
   actionBtn: {
     whiteSpace: "nowrap",
     minWidth: "fit-content",
@@ -86,6 +113,7 @@ export interface DeleteDialogProps {
   deleting: boolean;
   onCancel: () => void;
   onConfirm: () => void;
+  onStop: () => void;
 }
 
 const MAX_PATHS = 8;
@@ -95,13 +123,18 @@ export function DeleteDialog({
   deleting,
   onCancel,
   onConfirm,
+  onStop,
 }: DeleteDialogProps) {
   const styles = useStyles();
+  const { progress, stopping } = useDeleteProgress();
   if (!pending) return null;
 
   const visible = pending.items.slice(0, MAX_PATHS);
   const extra = pending.items.length - visible.length;
   const noun = pending.items.length === 1 ? "item" : "items";
+  const total = progress?.total ?? pending.items.length;
+  const done = progress?.done ?? 0;
+  const currentPath = progress?.current ?? pending.items[0]?.path ?? "";
 
   return (
     <Dialog
@@ -135,30 +168,61 @@ export function DeleteDialog({
             <Text className={styles.summary}>
               Space on disk: <strong>{formatBytes(pending.totalBytes)}</strong>
             </Text>
-            <ul className={styles.pathList}>
-              {visible.map((item) => (
-                <li
-                  key={item.id}
-                  className={styles.pathItem}
-                  title={item.path}
-                >
-                  {item.path}
-                </li>
-              ))}
-              {extra > 0 && (
-                <li className={styles.more}>and {extra} more</li>
-              )}
-            </ul>
+            {deleting ? (
+              <div className={styles.progressBox}>
+                <div className={styles.progressText} aria-live="polite">
+                  <Text className={styles.progressStatus}>
+                    {formatDeleteProgressText(done, total, pending.permanent)}
+                  </Text>
+                  <Text className={styles.progressPath} title={currentPath}>
+                    {currentPath || "\u00a0"}
+                  </Text>
+                </div>
+                <ProgressBar
+                  value={total > 1 ? done / total : undefined}
+                  aria-label={
+                    pending.permanent
+                      ? "Delete progress"
+                      : "Recycle Bin progress"
+                  }
+                />
+              </div>
+            ) : (
+              <ul className={styles.pathList}>
+                {visible.map((item) => (
+                  <li
+                    key={item.id}
+                    className={styles.pathItem}
+                    title={item.path}
+                  >
+                    {item.path}
+                  </li>
+                ))}
+                {extra > 0 && (
+                  <li className={styles.more}>and {extra} more</li>
+                )}
+              </ul>
+            )}
           </DialogContent>
           <DialogActions position="end">
-            <Button
-              appearance="secondary"
-              className={styles.actionBtn}
-              onClick={onCancel}
-              disabled={deleting}
-            >
-              Cancel
-            </Button>
+            {deleting ? (
+              <Button
+                appearance="secondary"
+                className={styles.actionBtn}
+                onClick={onStop}
+                disabled={total <= 1 || stopping}
+              >
+                {stopping ? "Stopping…" : "Stop"}
+              </Button>
+            ) : (
+              <Button
+                appearance="secondary"
+                className={styles.actionBtn}
+                onClick={onCancel}
+              >
+                Cancel
+              </Button>
+            )}
             <Button
               appearance="primary"
               className={mergeClasses(

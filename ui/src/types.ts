@@ -41,6 +41,12 @@ export interface ScanProgress {
   percent: number;
 }
 
+export interface DeleteProgress {
+  done: number;
+  total: number;
+  current: string;
+}
+
 export interface DeleteResult {
   id: NodeId;
   path: string;
@@ -51,6 +57,7 @@ export interface DeleteResult {
 export interface DeleteReport {
   results: DeleteResult[];
   root: NodeView;
+  cancelled: boolean;
 }
 
 export interface RescanReport {

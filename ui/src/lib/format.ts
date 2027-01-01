@@ -91,3 +91,48 @@ export function joinWinPath(parent: string, child: string): string {
   }
   return `${parent}\\${child}`;
 }
+
+export function formatDeleteProgressText(
+  done: number,
+  total: number,
+  permanent: boolean
+): string {
+  if (total <= 1) {
+    return permanent ? "Deleting…" : "Moving to the Recycle Bin…";
+  }
+  const current = Math.min(Math.max(0, done) + 1, total);
+  return permanent
+    ? `Deleting ${current} of ${total}`
+    : `Moving ${current} of ${total} to the Recycle Bin`;
+}
+
+export function formatDeleteToast(opts: {
+  succeeded: number;
+  total: number;
+  freedBytes: number;
+  permanent: boolean;
+  cancelled: boolean;
+}): { intent: "success" | "info"; title: string } | null {
+  const { succeeded, total, freedBytes, permanent, cancelled } = opts;
+  if (cancelled) {
+    if (succeeded === 0) {
+      return { intent: "info", title: "Stopped. Nothing was deleted." };
+    }
+    const noun = total === 1 ? "item" : "items";
+    return {
+      intent: "info",
+      title: permanent
+        ? `Stopped. Deleted ${succeeded} of ${total} ${noun}. Freed ${formatBytes(freedBytes)}.`
+        : `Stopped. Moved ${succeeded} of ${total} ${noun} (${formatBytes(freedBytes)}) to the Recycle Bin. Empty it to free the space.`,
+    };
+  }
+  if (succeeded === 0) return null;
+  const noun = succeeded === 1 ? "item" : "items";
+  // Recycled files still occupy the disk until the Recycle Bin is emptied.
+  return {
+    intent: "success",
+    title: permanent
+      ? `Deleted ${succeeded} ${noun}. Freed ${formatBytes(freedBytes)}.`
+      : `Moved ${succeeded} ${noun} (${formatBytes(freedBytes)}) to the Recycle Bin. Empty it to free the space.`,
+  };
+}
