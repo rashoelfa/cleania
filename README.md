@@ -103,9 +103,9 @@ The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start 
 | Browsers | Disposable caches for Google Chrome, Microsoft Edge, Brave, Vivaldi and Firefox (off by default; on the command line, add `--browsers`) |
 | Applications | Disposable caches for Discord, Slack, Visual Studio Code and Steam |
 | WSL2 | apt cache, system logs older than 7 days, `/tmp` and `/var/tmp` files unused for 7 days, then `fstrim` |
-| WSL2 disks | Shuts down WSL and compacts each `ext4.vhdx` so `C:` gets the space back (needs admin rights; closes open WSL windows) |
+| WSL2 disks | Runs `fstrim` in each distro, shuts down WSL and compacts each `ext4.vhdx` so `C:` gets the space back (needs admin rights; closes open WSL windows) |
 | Developer | Build folders such as `node_modules`, `target`, `.venv` and `.next` under project folders you add, plus npm, pip, Cargo, pnpm and uv caches. Anything else in WSL's `~/.cache` is listed but off by default |
-| Docker | `docker system prune -af`. Your volumes are kept |
+| Docker | `docker system prune -af`, plus the build cache of `docker buildx` builders, such as the one Kiri uses. Your volumes are kept |
 
 **Clean and compact** cleans what you ticked, then compacts the WSL disks in one go; it needs admin rights and closes WSL.
 

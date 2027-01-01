@@ -361,7 +361,8 @@ pub fn fstrim_distro(distro: &str) {
             "-e",
             "sh",
             "-c",
-            "command -v fstrim >/dev/null && fstrim -av >/dev/null 2>&1; true",
+            // BusyBox fstrim (Alpine distros such as kiri) has no -a; the root is the distro's VHDX.
+            "fstrim / >/dev/null 2>&1",
         ],
     );
 }
@@ -774,6 +775,14 @@ pub fn compact_all(
                 r
             })
             .collect();
+    }
+
+    // Compaction only returns blocks the distro has trimmed. Docker may have freed space in
+    // another distro than the one it was called from, so trim them all.
+    for (d, _) in &vhdxs {
+        if !d.name.starts_with("docker-desktop") {
+            fstrim_distro(&d.name);
+        }
     }
 
     let targets: Vec<(&str, &str)> = vhdxs
