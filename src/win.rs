@@ -1,7 +1,7 @@
 use crate::engine::{CleanResult, DriveInfo, Item, err_result};
 use crate::util::{
     ProtectedWin, build_protected_win, canon_win, check_win, clean_dir_contents, dir_size,
-    err_text, is_reparse_or_symlink, revalidate_win_path, run_cmd, win_paths_eq,
+    is_reparse_or_symlink, revalidate_win_path, win_paths_eq,
 };
 use std::path::{Path, PathBuf};
 use std::{env, fs, thread};
@@ -475,23 +475,13 @@ pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
 
 pub fn clean_item(item: &Item) -> CleanResult {
     if item.id == "win.recycleBin" {
-        return match run_cmd(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-Command",
-                "Clear-RecycleBin -Force -ErrorAction SilentlyContinue",
-            ],
-        ) {
-            Ok((0, _, _)) => CleanResult {
+        return match native::empty_recycle_bin() {
+            Ok(()) => CleanResult {
                 id: item.id.clone(),
                 freed_bytes: item.bytes,
                 skipped: 0,
                 error: None,
             },
-            Ok((code, out, err)) => {
-                err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err)))
-            }
             Err(e) => err_result(&item.id, e),
         };
     }
@@ -526,19 +516,11 @@ pub fn clean_item(item: &Item) -> CleanResult {
 }
 
 pub fn is_admin() -> bool {
-    matches!(run_cmd("fltmc", &[]), Ok((0, _, _)))
+    native::is_admin()
 }
 
 pub fn drive_info() -> DriveInfo {
-    let ps = r#"$d=[IO.DriveInfo]::new('C'); "$($d.TotalSize)|$($d.AvailableFreeSpace)""#;
-    let (total_bytes, free_bytes) = run_cmd("powershell", &["-NoProfile", "-Command", ps])
-        .ok()
-        .filter(|(c, _, _)| *c == 0)
-        .and_then(|(_, out, _)| {
-            let (t, f) = out.trim().split_once('|')?;
-            Some((t.trim().parse::<u64>().ok()?, f.trim().parse::<u64>().ok()?))
-        })
-        .unwrap_or((0, 0));
+    let (total_bytes, free_bytes) = native::drive_info();
     DriveInfo {
         letter: "C:".into(),
         total_bytes,
@@ -547,12 +529,137 @@ pub fn drive_info() -> DriveInfo {
 }
 
 fn recycle_bin_size() -> u64 {
-    let ps = "[uint64]((New-Object -ComObject Shell.Application).NameSpace(10).Items() | Measure-Object -Property Size -Sum).Sum";
-    run_cmd("powershell", &["-NoProfile", "-Command", ps])
-        .ok()
-        .filter(|(c, _, _)| *c == 0)
-        .and_then(|(_, out, _)| out.trim().parse::<u64>().ok())
-        .unwrap_or(0)
+    native::recycle_bin_size()
+}
+
+#[cfg(windows)]
+mod native {
+    use std::mem::size_of;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::{
+        SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO,
+        SHQueryRecycleBinW,
+    };
+
+    struct HandleGuard(HANDLE);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            // SAFETY: HandleGuard owns a valid handle returned by OpenProcessToken.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub(super) fn is_admin() -> bool {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: GetCurrentProcess returns a pseudo-handle valid for the current process,
+        // and `token` is a valid out-pointer.
+        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        if ok == 0 {
+            return false;
+        }
+        let token = HandleGuard(token);
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        // SAFETY: `token.0` is an open TOKEN_QUERY handle; `elevation` is sized to match
+        // TokenElevationInformationLength.
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            )
+        };
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+
+    pub(super) fn drive_info() -> (u64, u64) {
+        let root: Vec<u16> = "C:\\\0".encode_utf16().collect();
+        let mut free_available = 0u64;
+        let mut total_bytes = 0u64;
+        // SAFETY: `root` is null-terminated UTF-16; output pointers are valid and aligned.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                root.as_ptr(),
+                &mut free_available,
+                &mut total_bytes,
+                ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            (total_bytes, free_available)
+        } else {
+            (0, 0)
+        }
+    }
+
+    pub(super) fn recycle_bin_size() -> u64 {
+        let mut info = SHQUERYRBINFO {
+            cbSize: size_of::<SHQUERYRBINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `null` queries all drives; `info.cbSize` is initialized as required.
+        let hr = unsafe { SHQueryRecycleBinW(ptr::null(), &mut info) };
+        if hr == S_OK {
+            info.i64Size.max(0) as u64
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn empty_recycle_bin() -> Result<(), String> {
+        let mut info = SHQUERYRBINFO {
+            cbSize: size_of::<SHQUERYRBINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `null` queries all drives; `info.cbSize` is initialized as required.
+        let hr = unsafe { SHQueryRecycleBinW(ptr::null(), &mut info) };
+        if hr == S_OK && info.i64NumItems == 0 {
+            return Ok(());
+        }
+        // SAFETY: null HWND and null root path empty the Recycle Bin on all drives with no UI.
+        let hr = unsafe {
+            SHEmptyRecycleBinW(
+                ptr::null_mut(),
+                ptr::null(),
+                SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+            )
+        };
+        if hr == S_OK {
+            Ok(())
+        } else {
+            Err(format!("SHEmptyRecycleBinW failed: 0x{:08x}", hr as u32))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod native {
+    pub(super) fn is_admin() -> bool {
+        false
+    }
+
+    pub(super) fn drive_info() -> (u64, u64) {
+        (0, 0)
+    }
+
+    pub(super) fn recycle_bin_size() -> u64 {
+        0
+    }
+
+    pub(super) fn empty_recycle_bin() -> Result<(), String> {
+        Err("Recycle Bin is only supported on Windows".into())
+    }
 }
 
 pub fn hiberfil_size() -> Option<u64> {
@@ -832,6 +939,18 @@ mod tests {
         assert!(specs.iter().any(|s| s.id == "app.discord"));
         assert!(specs.iter().any(|s| s.id == "app.steam"));
         assert!(!specs.iter().any(|s| s.id == "browser.vivaldi"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_drive_info_windows() {
+        let info = drive_info();
+        assert_eq!(info.letter, "C:");
+        assert!(info.free_bytes > 0, "expected free_bytes > 0");
+        assert!(
+            info.total_bytes >= info.free_bytes,
+            "expected total_bytes >= free_bytes"
+        );
     }
 
     #[cfg(unix)]

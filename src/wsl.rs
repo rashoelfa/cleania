@@ -22,37 +22,36 @@ pub struct WslScan {
     pub errors: Vec<String>,
 }
 
+pub fn distro_from_registry(name: Option<&str>, base_path: Option<&str>) -> Option<Distro> {
+    let name = name?.trim();
+    let base = base_path?.trim();
+    let base = base.strip_prefix(r"\\?\").unwrap_or(base);
+    (!name.is_empty() && !base.is_empty()).then(|| Distro {
+        name: name.to_string(),
+        vhdx_path: format!("{}\\ext4.vhdx", base.trim_end_matches(['\\', '/'])),
+        has_vhdx: false,
+    })
+}
+
 pub fn parse_registry_lines(raw: &str) -> Vec<Distro> {
     raw.lines()
         .filter_map(|line| {
             let (name, base) = line.trim().split_once('|')?;
-            let name = name.trim();
-            let base = base.trim().strip_prefix(r"\\?\").unwrap_or(base.trim());
-            (!name.is_empty() && !base.is_empty()).then(|| Distro {
-                name: name.to_string(),
-                vhdx_path: format!("{}\\ext4.vhdx", base.trim_end_matches(['\\', '/'])),
-                has_vhdx: false,
-            })
+            distro_from_registry(Some(name), Some(base))
         })
         .collect()
 }
 
 pub fn discover_distros() -> Result<Vec<Distro>, String> {
-    let ps = r#"Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-ItemProperty $_.PSPath; "$($p.DistributionName)|$($p.BasePath)" }"#;
-    let (code, out, err) = run_cmd("powershell", &["-NoProfile", "-Command", ps])?;
-    if code != 0 {
-        return Err(format!(
-            "registry query failed (exit {code}): {}",
-            err.trim()
-        ));
-    }
-    Ok(parse_registry_lines(&out)
-        .into_iter()
-        .map(|mut d| {
-            d.has_vhdx = Path::new(&d.vhdx_path).is_file();
-            d
-        })
-        .collect())
+    native::discover_distros().map(|distros| {
+        distros
+            .into_iter()
+            .map(|mut d| {
+                d.has_vhdx = Path::new(&d.vhdx_path).is_file();
+                d
+            })
+            .collect()
+    })
 }
 
 pub fn running_wsl_distro(exe: &Path) -> Option<String> {
@@ -381,18 +380,220 @@ pub fn has_wsl_ancestor(names: &str) -> bool {
     })
 }
 
+pub fn walk_ancestor_names(start_pid: u32, procs: &[(u32, u32, String)]) -> String {
+    let mut visited = HashSet::new();
+    let mut id = start_pid;
+    let mut out = String::new();
+    for _ in 0..9 {
+        if id == 0 || !visited.insert(id) {
+            break;
+        }
+        let Some((_, ppid, name)) = procs.iter().find(|(pid, _, _)| *pid == id) else {
+            break;
+        };
+        out.push_str(name);
+        out.push('\n');
+        id = *ppid;
+    }
+    out
+}
+
 pub fn launched_from_wsl() -> bool {
     if env::current_exe().ok().is_some_and(|p| is_wsl_path(&p)) {
         return true;
     }
-    let pid = std::process::id();
-    let ps = format!(
-        "$id={pid}; for($i=0; $i -lt 9 -and $id; $i++){{ \
-         $p=Get-CimInstance Win32_Process -Filter \"ProcessId=$id\" -ErrorAction SilentlyContinue; \
-         if(-not $p){{break}}; $p.Name; $id=$p.ParentProcessId }}"
-    );
-    run_cmd("powershell", &["-NoProfile", "-Command", &ps])
-        .is_ok_and(|(c, out, _)| c == 0 && has_wsl_ancestor(&out))
+    native::launched_from_wsl()
+}
+
+#[cfg(windows)]
+mod native {
+    use super::{Distro, distro_from_registry, has_wsl_ancestor, walk_ancestor_names};
+    use std::mem::size_of;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE,
+        INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
+        RegOpenKeyExW,
+    };
+
+    struct RegKey(HKEY);
+
+    impl Drop for RegKey {
+        fn drop(&mut self) {
+            // SAFETY: RegKey owns an open registry key returned by RegOpenKeyExW.
+            unsafe {
+                RegCloseKey(self.0);
+            }
+        }
+    }
+
+    struct SnapshotHandle(HANDLE);
+
+    impl Drop for SnapshotHandle {
+        fn drop(&mut self) {
+            // SAFETY: SnapshotHandle owns a valid handle from CreateToolhelp32Snapshot.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn read_reg_string(key: HKEY, value_name: &str) -> Option<String> {
+        let name: Vec<u16> = value_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut size = 0u32;
+        // SAFETY: Querying required byte size for a null-terminated value name.
+        let status = unsafe {
+            RegGetValueW(
+                key,
+                ptr::null(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS || size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        // SAFETY: `buf` is at least `size` bytes long and writable.
+        let status = unsafe {
+            RegGetValueW(
+                key,
+                ptr::null(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let len = (size as usize / 2).min(buf.len());
+        let slice = &buf[..len];
+        let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+        Some(String::from_utf16_lossy(&slice[..end]))
+    }
+
+    pub(super) fn discover_distros() -> Result<Vec<Distro>, String> {
+        let path: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\0"
+            .encode_utf16()
+            .collect();
+        let mut root: HKEY = ptr::null_mut();
+        // SAFETY: `path` is null-terminated UTF-16 and `root` is a valid out-pointer.
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut root) };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if status != ERROR_SUCCESS {
+            return Err(format!("registry query failed (error {status})"));
+        }
+        let root = RegKey(root);
+
+        let mut distros = Vec::new();
+        let mut index = 0u32;
+        let mut name_buf = vec![0u16; 256];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            // SAFETY: `root.0` is an open registry key; `name_buf` capacity matches `name_len`.
+            let status = unsafe {
+                RegEnumKeyExW(
+                    root.0,
+                    index,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            index += 1;
+            if status != ERROR_SUCCESS {
+                continue;
+            }
+            let mut sub_name = name_buf[..name_len as usize].to_vec();
+            sub_name.push(0);
+            let mut sub_key: HKEY = ptr::null_mut();
+            // SAFETY: `sub_name` is null-terminated UTF-16; `root.0` is an open registry key.
+            let open_status =
+                unsafe { RegOpenKeyExW(root.0, sub_name.as_ptr(), 0, KEY_READ, &mut sub_key) };
+            if open_status != ERROR_SUCCESS {
+                continue;
+            }
+            let sub_key = RegKey(sub_key);
+            let dist_name = read_reg_string(sub_key.0, "DistributionName");
+            let base_path = read_reg_string(sub_key.0, "BasePath");
+            if let Some(d) = distro_from_registry(dist_name.as_deref(), base_path.as_deref()) {
+                distros.push(d);
+            }
+        }
+        Ok(distros)
+    }
+
+    pub(super) fn launched_from_wsl() -> bool {
+        // SAFETY: Creating a process snapshot requires no special handles or pointers.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return false;
+        }
+        let snap = SnapshotHandle(snap);
+
+        let mut procs = Vec::new();
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `snap.0` is a valid snapshot handle and `entry.dwSize` is initialized.
+        if unsafe { Process32FirstW(snap.0, &mut entry) } == 0 {
+            return false;
+        }
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            procs.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+            // SAFETY: `snap.0` is a valid snapshot handle and `entry.dwSize` is initialized.
+            if unsafe { Process32NextW(snap.0, &mut entry) } == 0 {
+                break;
+            }
+        }
+        let names = walk_ancestor_names(std::process::id(), &procs);
+        has_wsl_ancestor(&names)
+    }
+}
+
+#[cfg(not(windows))]
+mod native {
+    use super::Distro;
+
+    pub(super) fn discover_distros() -> Result<Vec<Distro>, String> {
+        Err("WSL registry query is only supported on Windows".into())
+    }
+
+    pub(super) fn launched_from_wsl() -> bool {
+        false
+    }
 }
 
 const COMPACT_ROUNDS: usize = 3;
@@ -1082,5 +1283,46 @@ mod tests {
             .unwrap(),
             r#"{"type":"diskProgress","distro":"kiri","percent":42}"#
         );
+    }
+
+    #[test]
+    fn distro_from_registry_cases() {
+        assert_eq!(
+            distro_from_registry(
+                Some("Ubuntu"),
+                Some(r"\\?\C:\Users\me\AppData\Local\Packages\Ubuntu\LocalState\"),
+            ),
+            Some(Distro {
+                name: "Ubuntu".into(),
+                vhdx_path: r"C:\Users\me\AppData\Local\Packages\Ubuntu\LocalState\ext4.vhdx".into(),
+                has_vhdx: false,
+            })
+        );
+        assert_eq!(distro_from_registry(None, Some(r"C:\wsl")), None);
+        assert_eq!(distro_from_registry(Some(" "), Some(r"C:\wsl")), None);
+        assert_eq!(distro_from_registry(Some("Ubuntu"), None), None);
+        assert_eq!(distro_from_registry(Some("Ubuntu"), Some("")), None);
+    }
+
+    #[test]
+    fn walk_ancestor_names_respects_cycle_and_limit() {
+        let chain: Vec<(u32, u32, String)> =
+            (1..=12).map(|i| (i, i + 1, format!("p{i}.exe"))).collect();
+        let names = walk_ancestor_names(1, &chain);
+        assert_eq!(names.lines().count(), 9);
+        assert!(!names.contains("p10.exe"));
+
+        let cycle = vec![(1, 2, "a.exe".into()), (2, 1, "b.exe".into())];
+        assert_eq!(walk_ancestor_names(1, &cycle), "a.exe\nb.exe\n");
+
+        let wsl = vec![(10, 20, "cleania.exe".into()), (20, 0, "wsl.exe".into())];
+        assert!(has_wsl_ancestor(&walk_ancestor_names(10, &wsl)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn discover_distros_and_launched_from_wsl_windows() {
+        assert!(discover_distros().is_ok());
+        let _ = launched_from_wsl();
     }
 }
