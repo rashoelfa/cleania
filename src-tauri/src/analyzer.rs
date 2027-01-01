@@ -1,13 +1,16 @@
+use crate::cleaner::app_data_dir;
 use crate::state::BusyGuard;
 use cleania::analyze::{
     self, ExtStat, FileView, NodeId, NodeView, ScanProgress, Tree, TreemapNode,
 };
+use cleania::history::{self, Comparison, SnapshotInfo};
 use cleania::{util, wsl};
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -16,6 +19,8 @@ use tauri_plugin_dialog::DialogExt;
 #[derive(Default)]
 pub struct AnalyzerState {
     tree: Arc<RwLock<Option<Tree>>>,
+    /// `taken_ms` of the snapshot saved for the current full scan, excluded from history.
+    last_snapshot_ms: Arc<Mutex<Option<i64>>>,
     cancel: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
 }
@@ -207,6 +212,36 @@ pub(crate) fn delete_items_in_tree(
     })
 }
 
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn history_dir() -> PathBuf {
+    app_data_dir().join("history")
+}
+
+pub(crate) fn list_history_in(
+    dir: &Path,
+    tree: &Tree,
+    exclude_ms: Option<i64>,
+) -> Vec<SnapshotInfo> {
+    let root = tree.canon_root().to_string_lossy();
+    let mode = history::mode_for(tree);
+    history::list(dir, &root, mode)
+        .into_iter()
+        .filter(|s| Some(s.taken_ms) != exclude_ms)
+        .collect()
+}
+
+pub(crate) fn compare_in(dir: &Path, tree: &Tree, snapshot_id: &str) -> Result<Comparison, String> {
+    let root = tree.canon_root().to_string_lossy();
+    let mode = history::mode_for(tree);
+    let snap = history::load(dir, snapshot_id, &root, mode)?;
+    Ok(history::compare(&snap, tree))
+}
+
 /// Scan a directory tree and store it as the active analyzer tree.
 #[tauri::command]
 pub async fn analyze_scan(
@@ -217,9 +252,10 @@ pub async fn analyze_scan(
     let guard = BusyGuard::try_acquire(&state.busy)?;
     state.cancel.store(false, Ordering::Relaxed);
     let tree_lock = Arc::clone(&state.tree);
+    let last_snapshot_ms = Arc::clone(&state.last_snapshot_ms);
     let cancel = Arc::clone(&state.cancel);
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let (root_view, taken_ms) = tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let scanned = analyze::scan(Path::new(&path), &cancel, |p| {
             let _ = on_progress.send(p.clone());
@@ -227,14 +263,56 @@ pub async fn analyze_scan(
         let root_view = scanned
             .view(scanned.root())
             .ok_or_else(|| "Scanned tree has no root node.".to_string())?;
+        let taken_ms = now_ms();
         let mut lock = tree_lock
             .write()
             .map_err(|_| "Analyzer state lock poisoned.".to_string())?;
         *lock = Some(scanned);
-        Ok(root_view)
+        drop(lock);
+        if let Ok(mut ms) = last_snapshot_ms.lock() {
+            *ms = Some(taken_ms);
+        }
+        Ok::<_, String>((root_view, taken_ms))
     })
     .await
-    .map_err(|e| format!("Task failed: {e}"))?
+    .map_err(|e| format!("Task failed: {e}"))??;
+
+    // Save the folder snapshot in the background so scan completion is never delayed.
+    let bg_tree = Arc::clone(&state.tree);
+    let dir = history_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = {
+            let Ok(guard) = bg_tree.read() else {
+                return;
+            };
+            let Some(tree) = guard.as_ref() else {
+                return;
+            };
+            history::build(tree, taken_ms)
+        };
+        let _ = history::save(&dir, &snapshot);
+    });
+
+    Ok(root_view)
+}
+
+/// List earlier snapshots matching the current scan's root and mode, newest first.
+#[tauri::command]
+pub async fn analyze_history(state: State<'_, AnalyzerState>) -> Result<Vec<SnapshotInfo>, String> {
+    let exclude_ms = state.last_snapshot_ms.lock().ok().and_then(|g| *g);
+    with_tree(&state, move |t| {
+        Ok(list_history_in(&history_dir(), t, exclude_ms))
+    })
+    .await
+}
+
+/// Compare the current active tree against a saved snapshot.
+#[tauri::command]
+pub async fn analyze_compare(
+    snapshot_id: String,
+    state: State<'_, AnalyzerState>,
+) -> Result<Comparison, String> {
+    with_tree(&state, move |t| compare_in(&history_dir(), t, &snapshot_id)).await
 }
 
 /// Signal the active analyzer scan or delete to stop.
@@ -861,5 +939,28 @@ mod tests {
 
         // The temporary file is gone too.
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn test_history_excludes_current_scan_snapshot() {
+        let dir = TempDirGuard::new("hist_exclude");
+        let scan_dir = dir.0.join("scan");
+        fs::create_dir_all(&scan_dir).unwrap();
+        let cancel = AtomicBool::new(false);
+        let tree = analyze::scan(&scan_dir, &cancel, |_| {}).unwrap();
+
+        let hist_dir = dir.0.join("history");
+        let old_snap = history::build(&tree, 1_000);
+        let cur_snap = history::build(&tree, 2_000);
+        history::save(&hist_dir, &old_snap).unwrap();
+        history::save(&hist_dir, &cur_snap).unwrap();
+
+        let listed = list_history_in(&hist_dir, &tree, Some(2_000));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].taken_ms, 1_000);
+
+        let cmp = compare_in(&hist_dir, &tree, &listed[0].id).unwrap();
+        assert_eq!(cmp.taken_ms, 1_000);
+        assert!(cmp.rows.is_empty());
     }
 }

@@ -5,6 +5,7 @@ import type {
   CleanResult,
   CompactEvent,
   CompactResponse,
+  Comparison,
   DeleteProgress,
   DeleteReport,
   DeleteResult,
@@ -22,6 +23,7 @@ import type {
   ScanProgress,
   ScanReport,
   Settings,
+  SnapshotInfo,
   TreemapNode,
 } from "./types";
 
@@ -868,6 +870,101 @@ export async function analyze_export(args: {
   return {
     path: `C:\\Users\\me\\Documents\\${node.name}.csv`,
     rows: node.files + node.dirs + 1,
+  };
+}
+
+const mockSnapshots: SnapshotInfo[] = [
+  {
+    id: "1766926800000-0123456789abcdef-mft.json",
+    takenMs: new Date(2026, 11, 28, 10, 30).getTime(),
+  },
+  {
+    id: "1766408400000-0123456789abcdef-mft.json",
+    takenMs: new Date(2026, 11, 22, 18, 15).getTime(),
+  },
+];
+
+function findNodeIdByPath(targetPath: string): NodeId | null {
+  const lower = targetPath.toLowerCase();
+  for (const n of nodes.values()) {
+    if (n.isDir && n.path.toLowerCase() === lower) {
+      return n.id;
+    }
+  }
+  return null;
+}
+
+export async function analyze_history(): Promise<SnapshotInfo[]> {
+  return mockSnapshots.map((s) => ({ ...s }));
+}
+
+export async function analyze_compare(args: {
+  snapshotId: string;
+}): Promise<Comparison> {
+  const snap = mockSnapshots.find((s) => s.id === args.snapshotId);
+  if (!snap) {
+    throw "Snapshot not found.";
+  }
+  const root = nodes.get(rootId);
+  const afterBytes = root?.allocated ?? 240 * GB;
+  const older = args.snapshotId === mockSnapshots[1].id;
+  const deltaTotal = older ? 12.4 * GB : 4.6 * GB;
+  const beforeBytes = Math.max(0, Math.round(afterBytes - deltaTotal));
+  const prefix = root?.path.endsWith("\\") ? root.path : `${root?.path ?? "C:"}\\`;
+
+  const rowPath = (rel: string) => `${prefix}${rel}`;
+  const videosPath = rowPath("Users\\me\\Videos\\Captures");
+  const targetPath = rowPath("Users\\me\\Projects\\cleania\\target\\debug");
+  const downloadsPath = rowPath("Users\\me\\Downloads");
+  const tempPath = rowPath("Users\\me\\AppData\\Local\\Temp");
+  const removedPath = rowPath("Users\\me\\Downloads\\Old_Installer_Cache");
+
+  return {
+    takenMs: snap.takenMs,
+    beforeBytes,
+    afterBytes,
+    rows: [
+      {
+        id: findNodeIdByPath(videosPath),
+        path: videosPath,
+        kind: "grown",
+        delta: Math.round((older ? 7.8 : 3.2) * GB),
+        before: Math.round(6.1 * GB),
+        after: Math.round((older ? 13.9 : 9.3) * GB),
+      },
+      {
+        id: findNodeIdByPath(targetPath),
+        path: targetPath,
+        kind: "new",
+        delta: Math.round((older ? 3.9 : 1.8) * GB),
+        before: 0,
+        after: Math.round((older ? 3.9 : 1.8) * GB),
+      },
+      {
+        id: null,
+        path: removedPath,
+        kind: "removed",
+        delta: Math.round(-1.1 * GB),
+        before: Math.round(1.1 * GB),
+        after: 0,
+      },
+      {
+        id: findNodeIdByPath(downloadsPath),
+        path: downloadsPath,
+        kind: "grown",
+        delta: Math.round((older ? 1.8 : 0.9) * GB),
+        before: Math.round(18.0 * GB),
+        after: Math.round((older ? 19.8 : 18.9) * GB),
+      },
+      {
+        id: findNodeIdByPath(tempPath),
+        path: tempPath,
+        kind: "shrunk",
+        delta: Math.round(-0.2 * GB),
+        before: Math.round(2.6 * GB),
+        after: Math.round(2.4 * GB),
+      },
+    ],
   };
 }
 

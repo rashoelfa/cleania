@@ -941,6 +941,27 @@ impl Tree {
         self.used_mft
     }
 
+    pub(crate) fn dir_allocated(&self, id: NodeId) -> Option<(&str, u64)> {
+        let node = self.get_live(id)?;
+        node.is_dir()
+            .then_some((node.name.as_ref(), node.allocated))
+    }
+
+    pub(crate) fn push_child_dirs(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        let Some(parent) = self.get_live(id) else {
+            return;
+        };
+        if !parent.is_dir() || parent.child_len == 0 {
+            return;
+        }
+        for cid in parent.child_range() {
+            let child = &self.nodes[cid];
+            if !child.is_removed() && child.is_dir() {
+                out.push(cid as NodeId);
+            }
+        }
+    }
+
     #[inline]
     fn get_live(&self, id: NodeId) -> Option<&Node> {
         let node = self.nodes.get(id as usize)?;

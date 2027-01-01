@@ -70,6 +70,29 @@ export interface ExportReport {
   rows: number;
 }
 
+export interface SnapshotInfo {
+  id: string;
+  takenMs: number;
+}
+
+export type ChangeKind = "new" | "removed" | "grown" | "shrunk";
+
+export interface ChangeRow {
+  id: NodeId | null;
+  path: string;
+  kind: ChangeKind;
+  delta: number;
+  before: number;
+  after: number;
+}
+
+export interface Comparison {
+  takenMs: number;
+  beforeBytes: number;
+  afterBytes: number;
+  rows: ChangeRow[];
+}
+
 export interface DriveView {
   path: string; // e.g. "C:\\"
   label: string;

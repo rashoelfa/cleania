@@ -3,9 +3,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Button,
   Checkbox,
+  Dropdown,
   InteractionTag,
   InteractionTagPrimary,
   InteractionTagSecondary,
+  Option,
+  Spinner,
   Tab,
   TabList,
   Text,
@@ -18,9 +21,24 @@ import {
 import { Dismiss12Regular } from "@fluentui/react-icons";
 import * as ipc from "../../ipc";
 import { formatExtLabel, getExtColorToken } from "../../lib/colors";
-import { formatBytes, formatCount, formatPercent } from "../../lib/format";
+import {
+  formatBytes,
+  formatChangeKind,
+  formatChangeSummary,
+  formatCount,
+  formatFullDate,
+  formatPercent,
+  formatSignedBytes,
+} from "../../lib/format";
 import { useAnalyzer } from "../../state/AnalyzerContext";
-import type { ExtStat, FileView, NodeId, NodeView } from "../../types";
+import type {
+  Comparison,
+  ExtStat,
+  FileView,
+  NodeId,
+  NodeView,
+  SnapshotInfo,
+} from "../../types";
 
 const useStyles = makeStyles({
   root: {
@@ -181,7 +199,78 @@ const useStyles = makeStyles({
     color: tokens.colorNeutralForeground3,
     ...typographyStyles.caption1,
   },
+  changesControls: {
+    display: "flex",
+    flexDirection: "column",
+    rowGap: tokens.spacingVerticalXS,
+    paddingTop: tokens.spacingVerticalS,
+    paddingBottom: tokens.spacingVerticalS,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke2,
+    backgroundColor: tokens.colorNeutralBackground2,
+    flexShrink: 0,
+  },
+  compareLabel: {
+    ...typographyStyles.caption2,
+    color: tokens.colorNeutralForeground3,
+  },
+  compareDropdown: {
+    width: "100%",
+    minWidth: 0,
+  },
+  changeSummary: {
+    ...typographyStyles.caption1Strong,
+    color: tokens.colorNeutralForeground1,
+  },
+  changeRow: {
+    display: "flex",
+    flexDirection: "column",
+    rowGap: "2px",
+    paddingTop: tokens.spacingVerticalXS,
+    paddingBottom: tokens.spacingVerticalXS,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+    borderBottomWidth: tokens.strokeWidthThin,
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.colorNeutralStroke3,
+    userSelect: "none",
+  },
+  changeRowInteractive: {
+    cursor: "pointer",
+    ...createFocusOutlineStyle(),
+    ":hover": {
+      backgroundColor: tokens.colorSubtleBackgroundHover,
+    },
+  },
+  changeKindLine: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    columnGap: tokens.spacingHorizontalS,
+  },
+  changeKind: {
+    ...typographyStyles.caption2,
+    color: tokens.colorNeutralForeground3,
+    whiteSpace: "nowrap",
+    flexShrink: 0,
+  },
+  deltaPos: {
+    color: tokens.colorPaletteRedForeground1,
+    fontWeight: tokens.fontWeightSemibold,
+  },
+  deltaNeg: {
+    color: tokens.colorPaletteGreenForeground1,
+    fontWeight: tokens.fontWeightSemibold,
+  },
 });
+
+function folderNameFromPath(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : path;
+}
 
 export interface SidePaneProps {
   zoomId: NodeId;
@@ -192,6 +281,7 @@ export interface SidePaneProps {
   onClearSearch: () => void;
   highlightExt: string | null;
   onSelectExt: (ext: string | null) => void;
+  onSelectNode: (id: NodeId) => void;
   onContextMenu: (node: NodeView, path: string, x: number, y: number) => void;
 }
 
@@ -203,16 +293,27 @@ export function SidePane({
   onClearSearch,
   highlightExt,
   onSelectExt,
+  onSelectNode,
   onContextMenu,
 }: SidePaneProps) {
   const styles = useStyles();
   const { isNodeChecked, toggleSelect, registerFileViews } = useAnalyzer();
 
-  const [tab, setTab] = useState<"types" | "largest">("types");
+  const [tab, setTab] = useState<"types" | "largest" | "changes">("types");
   const [extStats, setExtStats] = useState<ExtStat[]>([]);
   const [largestFiles, setLargestFiles] = useState<FileView[]>([]);
   const [searchResults, setSearchResults] = useState<FileView[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
+
+  const [history, setHistory] = useState<SnapshotInfo[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(
+    null
+  );
+  const [comparison, setComparison] = useState<Comparison | null>(null);
+  const [compareLoading, setCompareLoading] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
 
   const isSearching = searchQuery.trim().length >= 2;
   const listScrollRef = useRef<HTMLDivElement | null>(null);
@@ -282,6 +383,66 @@ export function SidePane({
     };
   }, [zoomId, searchQuery, revision, registerFileViews]);
 
+  // Fetch history when Changes tab is shown or revision changes
+  useEffect(() => {
+    if (tab !== "changes" || isSearching) return;
+    let cancelled = false;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    ipc
+      .analyzeHistory()
+      .then((items) => {
+        if (cancelled) return;
+        setHistory(items);
+        setSelectedSnapshotId((prev) =>
+          prev && items.some((s) => s.id === prev)
+            ? prev
+            : (items[0]?.id ?? null)
+        );
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setHistory([]);
+        setSelectedSnapshotId(null);
+        setComparison(null);
+        setHistoryError(typeof err === "string" ? err : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, revision, isSearching]);
+
+  // Fetch comparison when selected snapshot or revision changes
+  useEffect(() => {
+    if (tab !== "changes" || isSearching || !selectedSnapshotId) {
+      if (!selectedSnapshotId) setComparison(null);
+      return;
+    }
+    let cancelled = false;
+    setCompareLoading(true);
+    setCompareError(null);
+    ipc
+      .analyzeCompare(selectedSnapshotId)
+      .then((cmp) => {
+        if (!cancelled) setComparison(cmp);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setComparison(null);
+          setCompareError(typeof err === "string" ? err : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCompareLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, selectedSnapshotId, revision, isSearching]);
+
   const activeFileList = isSearching ? searchResults : largestFiles;
 
   const fileVirtualizer = useVirtualizer({
@@ -323,11 +484,12 @@ export function SidePane({
             size="small"
             selectedValue={tab}
             onTabSelect={(_ev, data) =>
-              setTab(data.value as "types" | "largest")
+              setTab(data.value as "types" | "largest" | "changes")
             }
           >
             <Tab value="types">File types</Tab>
             <Tab value="largest">Largest files</Tab>
+            <Tab value="changes">Changes</Tab>
           </TabList>
         )}
       </div>
@@ -355,7 +517,126 @@ export function SidePane({
         </div>
       )}
 
-      {!isSearching && tab === "types" ? (
+      {!isSearching && tab === "changes" ? (
+        <>
+          {history.length > 0 && (
+            <div className={styles.changesControls}>
+              {history.length > 1 && (
+                <>
+                  <span className={styles.compareLabel}>Compared with</span>
+                  <Dropdown
+                    size="small"
+                    className={styles.compareDropdown}
+                    aria-label="Compared with"
+                    value={formatFullDate(
+                      history.find((s) => s.id === selectedSnapshotId)
+                        ?.takenMs ?? history[0].takenMs
+                    )}
+                    selectedOptions={
+                      selectedSnapshotId ? [selectedSnapshotId] : []
+                    }
+                    onOptionSelect={(_ev, data) => {
+                      if (data.optionValue) {
+                        setSelectedSnapshotId(data.optionValue);
+                      }
+                    }}
+                  >
+                    {history.map((snap) => (
+                      <Option key={snap.id} value={snap.id}>
+                        {formatFullDate(snap.takenMs)}
+                      </Option>
+                    ))}
+                  </Dropdown>
+                </>
+              )}
+              {comparison && (
+                <Text className={styles.changeSummary}>
+                  {formatChangeSummary(
+                    comparison.beforeBytes,
+                    comparison.afterBytes,
+                    comparison.takenMs
+                  )}
+                </Text>
+              )}
+            </div>
+          )}
+          <div className={styles.listScroll}>
+            {historyLoading || compareLoading ? (
+              <div className={styles.empty}>
+                <Spinner size="tiny" label="Loading…" />
+              </div>
+            ) : historyError || compareError ? (
+              <div className={styles.empty} role="alert">
+                {historyError ?? compareError}
+              </div>
+            ) : history.length === 0 ? (
+              <div className={styles.empty}>
+                Nothing to compare yet. Scan this drive again later to see what
+                changed.
+              </div>
+            ) : !comparison || comparison.rows.length === 0 ? (
+              <div className={styles.empty}>
+                No folder changed by more than 10 MB.
+              </div>
+            ) : (
+              comparison.rows.map((row) => {
+                const name = folderNameFromPath(row.path);
+                const interactive = row.id !== null;
+                return (
+                  <div
+                    key={`${row.kind}:${row.path}`}
+                    role={interactive ? "button" : undefined}
+                    tabIndex={interactive ? 0 : undefined}
+                    className={mergeClasses(
+                      styles.changeRow,
+                      interactive && styles.changeRowInteractive
+                    )}
+                    onClick={
+                      interactive ? () => onSelectNode(row.id!) : undefined
+                    }
+                    onKeyDown={
+                      interactive
+                        ? (e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              onSelectNode(row.id!);
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    <div className={styles.fileTop}>
+                      <span className={styles.fileName} title={name}>
+                        {name}
+                      </span>
+                      <span
+                        className={mergeClasses(
+                          styles.num,
+                          row.delta > 0
+                            ? styles.deltaPos
+                            : row.delta < 0
+                              ? styles.deltaNeg
+                              : styles.sizeStrong
+                        )}
+                      >
+                        {formatSignedBytes(row.delta)}
+                      </span>
+                    </div>
+                    <div className={styles.changeKindLine}>
+                      <span className={styles.filePath} title={row.path}>
+                        {row.path}
+                      </span>
+                      <span className={styles.changeKind}>
+                        {formatChangeKind(row.kind)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </>
+      ) : !isSearching && tab === "types" ? (
         <div className={styles.listScroll}>
           {extStats.length === 0 ? (
             <div className={styles.empty}>No files in this folder.</div>
