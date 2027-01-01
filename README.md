@@ -59,6 +59,14 @@ Cleania needs WebView2, which comes with Windows 10 and 11.
 > [!NOTE]
 > The builds aren't code-signed yet, so Windows SmartScreen may warn you the first time you run Cleania. Choose **More info**, then **Run anyway**.
 
+### Uninstall
+
+Remove the desktop app in **Settings > Apps > Installed apps**. If you ran `cleania.exe --install`, delete `%LOCALAPPDATA%\Programs\cleania` and its entry in your user `Path`. Settings are kept in `%LOCALAPPDATA%\cleania`; delete that folder too if you don't need them.
+
+### Privacy
+
+Cleania sends no data about you or your files. The desktop app connects only to GitHub, to check for and download updates.
+
 ## Using Cleania
 
 ### Analyze
