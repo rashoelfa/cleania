@@ -371,6 +371,7 @@ export function CategoryList({
               ? true
               : "mixed";
         const groupTotal = group.items.reduce((s, it) => s + it.bytes, 0);
+        const groupHasUnknown = group.items.some((it) => it.sizeUnknown);
 
         let anyCleaning = false;
         let freedCount = 0;
@@ -443,6 +444,8 @@ export function CategoryList({
                       <span className={styles.statusOk}>
                         Freed {formatBytes(freedTotal)}
                       </span>
+                    ) : groupTotal === 0 && groupHasUnknown ? (
+                      "Size unknown"
                     ) : (
                       formatBytes(groupTotal)
                     )}
@@ -598,7 +601,9 @@ export function CategoryList({
                         <div className={styles.itemSizeCol}>
                           {!st ? (
                             <span className={styles.itemSize}>
-                              {formatBytes(item.bytes)}
+                              {item.sizeUnknown
+                                ? "Size unknown"
+                                : formatBytes(item.bytes)}
                             </span>
                           ) : st.status === "cleaning" ? (
                             <span className={styles.itemSize}>

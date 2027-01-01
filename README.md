@@ -99,12 +99,12 @@ The Cleaner never scans on its own. Click **Scan** on the Cleaner tab, or start 
 
 | Group | What it cleans |
 | --- | --- |
-| Windows | Your temp folder, crash dumps, Internet cache, GPU shader caches (off by default) and the Recycle Bin (off by default). With admin rights, also system temp files, Windows Update downloads, error reports and CBS/DISM logs |
+| Windows | Your temp folder, crash dumps, Internet cache, GPU shader caches (off by default) and the Recycle Bin (off by default). With admin rights, also system temp files, Windows Update downloads, Delivery Optimization files, error reports, CBS/DISM logs and old Windows update files (off by default; on the command line, add `--component-cleanup`) |
 | Browsers | Disposable caches for Google Chrome, Microsoft Edge, Brave, Vivaldi and Firefox (off by default; on the command line, add `--browsers`) |
 | Applications | Disposable caches for Discord, Slack, Visual Studio Code and Steam |
 | WSL2 | apt cache, system logs older than 7 days, `/tmp` and `/var/tmp` files unused for 7 days, then `fstrim` |
 | WSL2 disks | Runs `fstrim` in each distro, shuts down WSL and compacts each `ext4.vhdx` so `C:` gets the space back (needs admin rights; closes open WSL windows) |
-| Developer | Build folders such as `node_modules`, `target`, `.venv` and `.next` under project folders you add, plus npm, pip, Cargo, pnpm and uv caches. Anything else in WSL's `~/.cache` is listed but off by default |
+| Developer | Build folders such as `node_modules`, `target`, `.venv` and `.next` under project folders you add (recently changed projects can be left unticked), plus npm, pip, Cargo, pnpm, uv, NuGet, Gradle and Go caches. Playwright browsers, Hugging Face and Ollama models, and anything else in WSL's `~/.cache` are listed but off by default |
 | Docker | `docker system prune -af`, plus the build cache of `docker buildx` builders, such as the one Kiri uses. Your volumes are kept |
 
 **Clean and compact** cleans what you ticked, then compacts the WSL disks in one go; it needs admin rights and closes WSL.
@@ -142,8 +142,8 @@ Cleania checks every delete before it happens:
 
 ```powershell
 .\cleania.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] `
-  [--browsers] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] `
-  [--unregister <distro>]... [--install] [-h|--help]
+  [--browsers] [--component-cleanup] [--path <P>]... [--dev <ROOT>]... [--dev-min-age <days>] `
+  [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]
 ```
 
 **Path formats** for `--path` and `--dev`:
@@ -153,9 +153,9 @@ Cleania checks every delete before it happens:
 
 **Rules:**
 
-- Without `--apply`, Cleania deletes nothing and runs no commands that change anything: no `wsl --shutdown`, `diskpart`, `Clear-RecycleBin`, `apt-get clean`, `docker system prune` or `wsl --unregister`. `--install` is the only flag that writes without `--apply`.
+- Without `--apply`, Cleania deletes nothing and runs no commands that change anything: no `wsl --shutdown`, `diskpart`, `Clear-RecycleBin`, `Dism.exe`, `Delete-DeliveryOptimizationCache`, `apt-get clean`, `docker system prune` or `wsl --unregister`. `--install` is the only flag that writes without `--apply`.
 - Each target is resolved first (`canonicalize` on Windows, `readlink -f` in WSL) and then checked against the protected-location rules in [Safety](#safety). The CLI also refuses Linux `/`, top-level folders, system folders (`/usr`, `/etc`, `/proc`, `/mnt`, `/var/lib`, and similar), and home folders or their parents.
-- `--dev` only matches real project build folders: `node_modules` and `dist` next to a `package.json`, `target` next to a `Cargo.toml`, `.venv` or `venv` containing `pyvenv.cfg`, and `.next`, `.turbo`, `__pycache__`, `.pytest_cache`, `.mypy_cache` and `.ruff_cache`. It skips dot-folders, `AppData` and global tool installs.
+- `--dev` only matches real project build folders: `node_modules` and `dist` next to a `package.json`, `target` next to a `Cargo.toml`, `.venv` or `venv` containing `pyvenv.cfg`, and `.next`, `.turbo`, `__pycache__`, `.pytest_cache`, `.mypy_cache` and `.ruff_cache`. It skips dot-folders, `AppData` and global tool installs. Pass `--dev-min-age <days>` to leave build folders unticked when their project changed within the last N days.
 - `--docker` never passes `--volumes`.
 - With `--apply`, VHDX compaction is skipped when Cleania runs from WSL, because `wsl --shutdown` would kill its own terminal. `--unregister` refuses the distro Cleania is running from.
 - Steps run in this order: `--unregister`, `--path`, `--dev`, `--dev-caches`, `--docker`, the Windows and WSL cleanup, then VHDX compaction.

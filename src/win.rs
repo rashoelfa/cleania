@@ -1,7 +1,7 @@
 use crate::engine::{CleanResult, DriveInfo, Item, err_result};
 use crate::util::{
     ProtectedWin, build_protected_win, canon_win, check_win, clean_dir_contents, dir_size,
-    is_reparse_or_symlink, revalidate_win_path, win_paths_eq,
+    err_text, is_reparse_or_symlink, revalidate_win_path, run_cmd, win_paths_eq,
 };
 use std::path::{Path, PathBuf};
 use std::{env, fs, thread};
@@ -422,12 +422,64 @@ fn resolve_targets() -> Vec<WinTargetSpec> {
     expand_targets(&env_bases(), Some(&prot))
 }
 
+fn dism_path_in(system_root: Option<&Path>) -> Option<PathBuf> {
+    let p = system_root?.join("System32").join("Dism.exe");
+    p.is_file().then_some(p)
+}
+
+fn dism_exit_result(code: i32, out: &str, err: &str) -> Result<(), String> {
+    match code {
+        0 | 3010 => Ok(()),
+        _ => {
+            let msg = err_text(out, err);
+            if msg.is_empty() {
+                Err(format!("DISM failed (exit {code})"))
+            } else {
+                Err(format!("DISM failed (exit {code}): {msg}"))
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn parse_delivery_optimization_bytes(out: &str) -> Option<u64> {
+    out.lines().find_map(|l| l.trim().parse::<u64>().ok())
+}
+
+fn delivery_optimization_size() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let (code, out, _) = run_cmd(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-DeliveryOptimizationPerfSnap -WarningAction SilentlyContinue -ErrorAction Stop).CacheSizeBytes",
+            ],
+        )
+        .ok()?;
+        (code == 0).then(|| parse_delivery_optimization_bytes(&out))?
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
-    let targets = resolve_targets();
-    let step = 1.0 / (targets.len() as f64 + 1.0);
-    let (mut items, rb_bytes) = thread::scope(|s| {
+    let bases = env_bases();
+    let prot = build_protected_win(&[]);
+    let targets = expand_targets(&bases, Some(&prot));
+    let step = 1.0 / (targets.len() as f64 + 2.0);
+    let (mut items, rb_bytes, do_bytes) = thread::scope(|s| {
         let rb_handle = s.spawn(|| {
             let b = recycle_bin_size();
+            tick(step);
+            b
+        });
+        let do_handle = s.spawn(|| {
+            let b = delivery_optimization_size();
             tick(step);
             b
         });
@@ -444,6 +496,7 @@ pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
                             title: t.title.into(),
                             location: t.path.to_string_lossy().into_owned(),
                             bytes,
+                            size_unknown: false,
                             selected: t.selected,
                             needs_admin: t.needs_admin,
                             note: t.note.map(str::to_string),
@@ -455,7 +508,8 @@ pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
         let items: Vec<(&'static str, Item)> =
             handles.into_iter().map(|h| h.join().unwrap()).collect();
         let rb_bytes = rb_handle.join().unwrap();
-        (items, rb_bytes)
+        let do_bytes = do_handle.join().unwrap();
+        (items, rb_bytes, do_bytes)
     });
 
     items.push((
@@ -465,11 +519,45 @@ pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
             title: "Recycle Bin".into(),
             location: "Recycle Bin".into(),
             bytes: rb_bytes,
+            size_unknown: false,
             selected: false,
             needs_admin: false,
             note: None,
         },
     ));
+    if let Some(bytes) = do_bytes {
+        items.push((
+            "windows",
+            Item {
+                id: "win.deliveryOptimization".into(),
+                title: "Delivery Optimization files".into(),
+                location: "Delivery Optimization cache".into(),
+                bytes,
+                size_unknown: false,
+                selected: true,
+                needs_admin: true,
+                note: Some("Update files Windows keeps to share with other PCs.".into()),
+            },
+        ));
+    }
+    if dism_path_in(bases.system_root.as_deref()).is_some() {
+        items.push((
+            "windows",
+            Item {
+                id: "win.componentStore".into(),
+                title: "Old Windows update files".into(),
+                location: "Windows component store".into(),
+                bytes: 0,
+                size_unknown: true,
+                selected: false,
+                needs_admin: true,
+                note: Some(
+                    "Removes replaced versions of Windows updates. Size isn't known beforehand and it can take 10 minutes or more."
+                        .into(),
+                ),
+            },
+        ));
+    }
     items
 }
 
@@ -482,6 +570,65 @@ pub fn clean_item(item: &Item) -> CleanResult {
                 skipped: 0,
                 error: None,
             },
+            Err(e) => err_result(&item.id, e),
+        };
+    }
+
+    if item.id == "win.componentStore" {
+        let Some(dism) = dism_path_in(env_bases().system_root.as_deref()) else {
+            return err_result(&item.id, "Dism.exe not found");
+        };
+        let (_, free_before) = native::drive_info();
+        let dism_str = dism.to_string_lossy();
+        return match run_cmd(
+            &dism_str,
+            &[
+                "/Online",
+                "/Cleanup-Image",
+                "/StartComponentCleanup",
+                "/Quiet",
+                "/NoRestart",
+            ],
+        ) {
+            Ok((code, out, err)) => match dism_exit_result(code, &out, &err) {
+                Ok(()) => {
+                    let (_, free_after) = native::drive_info();
+                    CleanResult {
+                        id: item.id.clone(),
+                        freed_bytes: free_after.saturating_sub(free_before),
+                        skipped: 0,
+                        error: None,
+                    }
+                }
+                Err(e) => err_result(&item.id, e),
+            },
+            Err(e) => err_result(&item.id, e),
+        };
+    }
+
+    if item.id == "win.deliveryOptimization" {
+        let before = delivery_optimization_size().unwrap_or(item.bytes);
+        return match run_cmd(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Delete-DeliveryOptimizationCache -Force -ErrorAction Stop",
+            ],
+        ) {
+            Ok((0, _, _)) => {
+                let after = delivery_optimization_size().unwrap_or(0);
+                CleanResult {
+                    id: item.id.clone(),
+                    freed_bytes: before.saturating_sub(after),
+                    skipped: 0,
+                    error: None,
+                }
+            }
+            Ok((code, out, err)) => {
+                err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err)))
+            }
             Err(e) => err_result(&item.id, e),
         };
     }
@@ -1068,5 +1215,35 @@ mod tests {
         assert!(!specs.iter().any(|s| s.id == "browser.chrome"));
         assert!(precious.exists());
         let _ = fs::remove_dir(&link);
+    }
+
+    #[test]
+    fn test_dism_exit_result() {
+        assert_eq!(dism_exit_result(0, "", ""), Ok(()));
+        assert_eq!(dism_exit_result(3010, "reboot required", ""), Ok(()));
+        let err = dism_exit_result(740, "", "elevation required").unwrap_err();
+        assert!(err.contains("740") && err.contains("elevation required"));
+        let err_empty = dism_exit_result(1, "", "").unwrap_err();
+        assert!(err_empty.contains("exit 1"));
+    }
+
+    #[test]
+    fn test_dism_path_in_missing_and_present() {
+        assert!(dism_path_in(None).is_none());
+        let tmp = TempDir::new("dism");
+        assert!(dism_path_in(Some(tmp.path())).is_none());
+        let exe = touch(tmp.path(), &["System32", "Dism.exe"], b"stub");
+        assert_eq!(dism_path_in(Some(tmp.path())), Some(exe));
+    }
+
+    #[test]
+    fn test_parse_delivery_optimization_bytes() {
+        assert_eq!(
+            parse_delivery_optimization_bytes("123456\r\n"),
+            Some(123456)
+        );
+        assert_eq!(parse_delivery_optimization_bytes("0\n"), Some(0));
+        assert_eq!(parse_delivery_optimization_bytes(""), None);
+        assert_eq!(parse_delivery_optimization_bytes("error"), None);
     }
 }
