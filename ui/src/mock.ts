@@ -5,6 +5,8 @@ import type {
   CleanResult,
   CompactEvent,
   CompactResponse,
+  Comparison,
+  DeleteProgress,
   DeleteReport,
   DeleteResult,
   DriveInfo,
@@ -21,6 +23,7 @@ import type {
   ScanProgress,
   ScanReport,
   Settings,
+  SnapshotInfo,
   TreemapNode,
 } from "./types";
 
@@ -719,13 +722,37 @@ function removeSubtree(id: NodeId): void {
 export async function analyze_delete(args: {
   ids: NodeId[];
   permanent: boolean;
+  onProgress: (p: DeleteProgress) => void;
 }): Promise<DeleteReport> {
-  await sleep(180);
+  const token = ++cancelToken;
+  const total = args.ids.length;
   const results: DeleteResult[] = [];
-  for (const id of args.ids) {
+  let cancelled = false;
+
+  for (let i = 0; i < args.ids.length; i += 1) {
+    if (token !== cancelToken) {
+      cancelled = true;
+      break;
+    }
+    const id = args.ids[i];
     const node = nodes.get(id);
+    args.onProgress({
+      done: i,
+      total,
+      current: node?.path ?? "",
+    });
+    await sleep(180);
     if (!node) {
       results.push({ id, path: "", freedBytes: 0, error: "Item no longer exists." });
+      continue;
+    }
+    if (id === rootId) {
+      results.push({
+        id,
+        path: node.path,
+        freedBytes: 0,
+        error: "Can't delete the scanned folder itself. Scan its parent instead.",
+      });
       continue;
     }
     if (isProtectedPath(node.path)) {
@@ -745,7 +772,7 @@ export async function analyze_delete(args: {
 
   recomputeSubtree(rootId);
   const root = nodes.get(rootId)!;
-  return { results, root: toNodeView(root) };
+  return { results, root: toNodeView(root), cancelled };
 }
 
 function reassignDescendantIds(parentId: NodeId): void {
@@ -846,6 +873,101 @@ export async function analyze_export(args: {
   };
 }
 
+const mockSnapshots: SnapshotInfo[] = [
+  {
+    id: "1766926800000-0123456789abcdef-mft.json",
+    takenMs: new Date(2026, 11, 28, 10, 30).getTime(),
+  },
+  {
+    id: "1766408400000-0123456789abcdef-mft.json",
+    takenMs: new Date(2026, 11, 22, 18, 15).getTime(),
+  },
+];
+
+function findNodeIdByPath(targetPath: string): NodeId | null {
+  const lower = targetPath.toLowerCase();
+  for (const n of nodes.values()) {
+    if (n.isDir && n.path.toLowerCase() === lower) {
+      return n.id;
+    }
+  }
+  return null;
+}
+
+export async function analyze_history(): Promise<SnapshotInfo[]> {
+  return mockSnapshots.map((s) => ({ ...s }));
+}
+
+export async function analyze_compare(args: {
+  snapshotId: string;
+}): Promise<Comparison> {
+  const snap = mockSnapshots.find((s) => s.id === args.snapshotId);
+  if (!snap) {
+    throw "Snapshot not found.";
+  }
+  const root = nodes.get(rootId);
+  const afterBytes = root?.allocated ?? 240 * GB;
+  const older = args.snapshotId === mockSnapshots[1].id;
+  const deltaTotal = older ? 12.4 * GB : 4.6 * GB;
+  const beforeBytes = Math.max(0, Math.round(afterBytes - deltaTotal));
+  const prefix = root?.path.endsWith("\\") ? root.path : `${root?.path ?? "C:"}\\`;
+
+  const rowPath = (rel: string) => `${prefix}${rel}`;
+  const videosPath = rowPath("Users\\me\\Videos\\Captures");
+  const targetPath = rowPath("Users\\me\\Projects\\cleania\\target\\debug");
+  const downloadsPath = rowPath("Users\\me\\Downloads");
+  const tempPath = rowPath("Users\\me\\AppData\\Local\\Temp");
+  const removedPath = rowPath("Users\\me\\Downloads\\Old_Installer_Cache");
+
+  return {
+    takenMs: snap.takenMs,
+    beforeBytes,
+    afterBytes,
+    rows: [
+      {
+        id: findNodeIdByPath(videosPath),
+        path: videosPath,
+        kind: "grown",
+        delta: Math.round((older ? 7.8 : 3.2) * GB),
+        before: Math.round(6.1 * GB),
+        after: Math.round((older ? 13.9 : 9.3) * GB),
+      },
+      {
+        id: findNodeIdByPath(targetPath),
+        path: targetPath,
+        kind: "new",
+        delta: Math.round((older ? 3.9 : 1.8) * GB),
+        before: 0,
+        after: Math.round((older ? 3.9 : 1.8) * GB),
+      },
+      {
+        id: null,
+        path: removedPath,
+        kind: "removed",
+        delta: Math.round(-1.1 * GB),
+        before: Math.round(1.1 * GB),
+        after: 0,
+      },
+      {
+        id: findNodeIdByPath(downloadsPath),
+        path: downloadsPath,
+        kind: "grown",
+        delta: Math.round((older ? 1.8 : 0.9) * GB),
+        before: Math.round(18.0 * GB),
+        after: Math.round((older ? 19.8 : 18.9) * GB),
+      },
+      {
+        id: findNodeIdByPath(tempPath),
+        path: tempPath,
+        kind: "shrunk",
+        delta: Math.round(-0.2 * GB),
+        before: Math.round(2.6 * GB),
+        after: Math.round(2.4 * GB),
+      },
+    ],
+  };
+}
+
 // ============================================================================
 // Cleaner mock (backed by docs/sample-report.json)
 // ============================================================================
@@ -857,6 +979,7 @@ let mockSettings: Settings = {
   paths: [],
   devCaches: true,
   docker: false,
+  devMinAgeDays: 0,
 };
 
 let cleanerDrive: DriveInfo = {
@@ -876,6 +999,7 @@ export async function cleaner_settings(): Promise<Settings> {
     paths: [...mockSettings.paths],
     devCaches: mockSettings.devCaches,
     docker: mockSettings.docker,
+    devMinAgeDays: mockSettings.devMinAgeDays,
   };
 }
 
@@ -885,6 +1009,7 @@ export async function cleaner_save_settings(args: { settings: Settings }): Promi
     paths: [...args.settings.paths],
     devCaches: Boolean(args.settings.devCaches),
     docker: Boolean(args.settings.docker),
+    devMinAgeDays: Math.max(0, Math.floor(Number(args.settings.devMinAgeDays) || 0)),
   };
 }
 
@@ -903,10 +1028,68 @@ export async function cleaner_scan(args: {
     if (g.id === "dev" && opts.devRoots.length === 0) continue;
     if (g.id === "caches" && !opts.devCaches) continue;
     if (g.id === "custom") continue;
+    const items = g.items.map((it) => ({ ...it }));
+    if (g.id === "windows") {
+      items.push(
+        {
+          id: "win.deliveryOptimization",
+          title: "Delivery Optimization files",
+          location: "Delivery Optimization cache",
+          bytes: 612_368_384,
+          sizeUnknown: false,
+          selected: true,
+          needsAdmin: true,
+          note: "Update files Windows keeps to share with other PCs.",
+        },
+        {
+          id: "win.componentStore",
+          title: "Old Windows update files",
+          location: "Windows component store",
+          bytes: 0,
+          sizeUnknown: true,
+          selected: false,
+          needsAdmin: true,
+          note: "Removes replaced versions of Windows updates. Size isn't known beforehand and it can take 10 minutes or more.",
+        }
+      );
+    } else if (g.id === "caches") {
+      items.push(
+        {
+          id: "cache.win.nuget",
+          title: "NuGet packages",
+          location: "C:\\Users\\rashoelfa\\.nuget\\packages",
+          bytes: 943_718_400,
+          sizeUnknown: false,
+          selected: true,
+          needsAdmin: false,
+          note: "Projects download them again on the next restore.",
+        },
+        {
+          id: "cache.win.gradle",
+          title: "Gradle cache",
+          location: "C:\\Users\\rashoelfa\\.gradle\\caches",
+          bytes: 628_097_024,
+          sizeUnknown: false,
+          selected: true,
+          needsAdmin: false,
+          note: "Projects download it again on the next build.",
+        },
+        {
+          id: "cache.win.ollama",
+          title: "Ollama models",
+          location: "C:\\Users\\rashoelfa\\.ollama\\models",
+          bytes: 4_831_838_208,
+          sizeUnknown: false,
+          selected: false,
+          needsAdmin: false,
+          note: "Models can take hours to download again.",
+        }
+      );
+    }
     groups.push({
       id: g.id,
       title: g.title,
-      items: g.items.map((it) => ({ ...it })),
+      items,
     });
   }
 
@@ -988,6 +1171,10 @@ export async function cleaner_clean(args: {
         skipped: 0,
         error: "In use by another program. Close it and try again.",
       };
+    } else if (id === "win.componentStore") {
+      const freed = 1_932_735_283;
+      totalFreed += freed;
+      result = { id, freedBytes: freed, skipped: 0, error: null };
     } else if (id === skippedId) {
       const freed = Math.max(0, Math.round(bytes * 0.885));
       totalFreed += freed;

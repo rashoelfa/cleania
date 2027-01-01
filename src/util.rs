@@ -80,7 +80,7 @@ fn walk_subtree<T>(
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let p = e.path();
-            let Ok(m) = fs::symlink_metadata(&p) else {
+            let Ok(m) = e.metadata() else {
                 continue;
             };
             if !is_reparse_or_symlink(&m)
@@ -117,7 +117,8 @@ pub fn par_walk<T: Default + Send>(
     let mut dirs = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
-        let Ok(m) = fs::symlink_metadata(&p) else {
+        // Comes with the folder listing on Windows; a stat by path would open every file.
+        let Ok(m) = e.metadata() else {
             continue;
         };
         if !is_reparse_or_symlink(&m)
@@ -223,21 +224,29 @@ pub fn walk_localappdata_disks(
 }
 
 pub fn clean_dir_contents(root: &Path) -> CleanStats {
-    let mut stats = CleanStats::default();
-    let Ok(meta) = fs::symlink_metadata(root) else {
-        return stats;
-    };
-    if is_reparse_or_symlink(&meta) || !meta.is_dir() {
-        return stats;
+    #[cfg(windows)]
+    {
+        crate::safe_delete::clean_dir_contents(root)
     }
-    if let Ok(rd) = fs::read_dir(root) {
-        for e in rd.flatten() {
-            delete_entry(&e.path(), &mut stats);
+    #[cfg(not(windows))]
+    {
+        let mut stats = CleanStats::default();
+        let Ok(meta) = fs::symlink_metadata(root) else {
+            return stats;
+        };
+        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+            return stats;
         }
+        if let Ok(rd) = fs::read_dir(root) {
+            for e in rd.flatten() {
+                delete_entry(&e.path(), &mut stats);
+            }
+        }
+        stats
     }
-    stats
 }
 
+#[cfg(not(windows))]
 pub(crate) fn delete_entry_with(
     path: &Path,
     stats: &mut CleanStats,
@@ -284,7 +293,14 @@ pub(crate) fn delete_entry_with(
 }
 
 pub fn delete_entry(path: &Path, stats: &mut CleanStats) -> bool {
-    delete_entry_with(path, stats, is_reparse_or_symlink)
+    #[cfg(windows)]
+    {
+        crate::safe_delete::delete_entry(path, stats)
+    }
+    #[cfg(not(windows))]
+    {
+        delete_entry_with(path, stats, is_reparse_or_symlink)
+    }
 }
 
 pub fn run_cmd(program: &str, args: &[&str]) -> CmdResult {
@@ -304,9 +320,13 @@ pub fn run_cmd(program: &str, args: &[&str]) -> CmdResult {
 }
 
 pub fn strip_win_verbatim(raw: &str) -> String {
-    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    let starts = |n: usize, prefix: &str| {
+        raw.get(..n)
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    if starts(8, r"\\?\UNC\") {
         format!(r"\\{}", &raw[8..])
-    } else if raw.len() >= 4 && raw[..4].eq_ignore_ascii_case(r"\\?\") {
+    } else if starts(4, r"\\?\") {
         raw[4..].to_string()
     } else {
         raw.to_string()
@@ -624,5 +644,18 @@ pub fn target_display(t: &Target) -> String {
     match t {
         Target::Win(p) => p.to_string_lossy().into_owned(),
         Target::Wsl { distro, path } => format!("wsl:{distro}:{path}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_win_verbatim_handles_non_ascii_paths() {
+        assert_eq!(strip_win_verbatim(r"D:\Données\x"), r"D:\Données\x");
+        assert_eq!(strip_win_verbatim("日本語"), "日本語");
+        assert_eq!(strip_win_verbatim(r"\\?\D:\é"), r"D:\é");
+        assert_eq!(strip_win_verbatim(r"\\?\unc\srv\é"), r"\\srv\é");
     }
 }

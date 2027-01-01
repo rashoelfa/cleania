@@ -9,13 +9,18 @@ import {
   type ReactNode,
 } from "react";
 import * as ipc from "../ipc";
-import { formatBytes, formatCount, joinWinPath } from "../lib/format";
+import {
+  formatCount,
+  formatDeleteToast,
+  joinWinPath,
+} from "../lib/format";
 import {
   computeSelectionSummary,
   hasCheckedAncestor,
   type SelectionSummary,
 } from "../lib/selection";
 import type {
+  DeleteProgress,
   DeleteReport,
   DriveView,
   FileView,
@@ -85,9 +90,16 @@ export interface AnalyzerContextValue {
   requestDelete: (ids: NodeId[], permanent: boolean) => Promise<void>;
   confirmDelete: () => Promise<DeleteReport | null>;
   cancelDelete: () => void;
+  stopDelete: () => Promise<void>;
+}
+
+export interface DeleteProgressState {
+  progress: DeleteProgress | null;
+  stopping: boolean;
 }
 
 const AnalyzerContext = createContext<AnalyzerContextValue | null>(null);
+const DeleteProgressContext = createContext<DeleteProgressState | null>(null);
 
 export interface AnalyzerProviderProps {
   children: ReactNode;
@@ -138,6 +150,10 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
     null
   );
   const [deleting, setDeleting] = useState(false);
+  const [deleteProgress, setDeleteProgress] = useState<DeleteProgress | null>(
+    null
+  );
+  const [deleteStopping, setDeleteStopping] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const childrenCacheRef = useRef(childrenCache);
@@ -445,6 +461,15 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
     if (!deleting) setPendingDelete(null);
   }, [deleting]);
 
+  const stopDelete = useCallback(async () => {
+    setDeleteStopping(true);
+    try {
+      await ipc.analyzeCancel();
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const refreshTree = useCallback(
     async (
       root: NodeView,
@@ -519,10 +544,22 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
 
   const confirmDelete = useCallback(async (): Promise<DeleteReport | null> => {
     if (!pendingDelete || deleting) return null;
+    const ids = pendingDelete.items.map((it) => it.id);
     setDeleting(true);
+    setDeleteStopping(false);
+    setDeleteProgress({
+      done: 0,
+      total: ids.length,
+      current: pendingDelete.items[0]?.path ?? "",
+    });
     try {
-      const ids = pendingDelete.items.map((it) => it.id);
-      const report = await ipc.analyzeDelete(ids, pendingDelete.permanent);
+      const report = await ipc.analyzeDelete(
+        ids,
+        pendingDelete.permanent,
+        (p) => {
+          setDeleteProgress(p);
+        }
+      );
 
       const deletedIds = new Set<NodeId>();
       let succeeded = 0;
@@ -556,7 +593,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
         });
       }
 
-      // Drop deleted items from selection
+      // Drop deleted items from selection; items not deleted stay ticked.
       setSelection((prev) => {
         const next = new Map(prev);
         for (const id of deletedIds) next.delete(id);
@@ -565,15 +602,15 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
 
       await refreshTree(report.root, deletedIds);
 
-      if (succeeded > 0) {
-        const noun = succeeded === 1 ? "item" : "items";
-        // Recycled files still occupy the disk until the Recycle Bin is emptied.
-        onToast({
-          intent: "success",
-          title: pendingDelete.permanent
-            ? `Deleted ${succeeded} ${noun}. Freed ${formatBytes(totalFreed)}.`
-            : `Moved ${succeeded} ${noun} (${formatBytes(totalFreed)}) to the Recycle Bin. Empty it to free the space.`,
-        });
+      const summaryToast = formatDeleteToast({
+        succeeded,
+        total: ids.length,
+        freedBytes: totalFreed,
+        permanent: pendingDelete.permanent,
+        cancelled: report.cancelled,
+      });
+      if (summaryToast) {
+        onToast(summaryToast);
       }
 
       for (const fail of failures) {
@@ -595,6 +632,8 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       return null;
     } finally {
       setDeleting(false);
+      setDeleteStopping(false);
+      setDeleteProgress(null);
       refreshDrives();
     }
   }, [pendingDelete, deleting, refreshTree, onToast, refreshDrives]);
@@ -793,6 +832,7 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       requestDelete,
       confirmDelete,
       cancelDelete,
+      stopDelete,
     }),
     [
       drives,
@@ -832,12 +872,20 @@ export function AnalyzerProvider({ children, onToast }: AnalyzerProviderProps) {
       requestDelete,
       confirmDelete,
       cancelDelete,
+      stopDelete,
     ]
+  );
+
+  const deleteProgressValue = useMemo<DeleteProgressState>(
+    () => ({ progress: deleteProgress, stopping: deleteStopping }),
+    [deleteProgress, deleteStopping]
   );
 
   return (
     <AnalyzerContext.Provider value={value}>
-      {children}
+      <DeleteProgressContext.Provider value={deleteProgressValue}>
+        {children}
+      </DeleteProgressContext.Provider>
     </AnalyzerContext.Provider>
   );
 }
@@ -846,6 +894,14 @@ export function useAnalyzer(): AnalyzerContextValue {
   const ctx = useContext(AnalyzerContext);
   if (!ctx) {
     throw new Error("useAnalyzer must be used inside AnalyzerProvider");
+  }
+  return ctx;
+}
+
+export function useDeleteProgress(): DeleteProgressState {
+  const ctx = useContext(DeleteProgressContext);
+  if (!ctx) {
+    throw new Error("useDeleteProgress must be used inside AnalyzerProvider");
   }
   return ctx;
 }

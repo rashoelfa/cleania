@@ -91,3 +91,92 @@ export function joinWinPath(parent: string, child: string): string {
   }
   return `${parent}\\${child}`;
 }
+
+export function formatDeleteProgressText(
+  done: number,
+  total: number,
+  permanent: boolean
+): string {
+  if (total <= 1) {
+    return permanent ? "Deleting…" : "Moving to the Recycle Bin…";
+  }
+  const current = Math.min(Math.max(0, done) + 1, total);
+  return permanent
+    ? `Deleting ${current} of ${total}`
+    : `Moving ${current} of ${total} to the Recycle Bin`;
+}
+
+export function formatDeleteToast(opts: {
+  succeeded: number;
+  total: number;
+  freedBytes: number;
+  permanent: boolean;
+  cancelled: boolean;
+}): { intent: "success" | "info"; title: string } | null {
+  const { succeeded, total, freedBytes, permanent, cancelled } = opts;
+  if (cancelled) {
+    if (succeeded === 0) {
+      return { intent: "info", title: "Stopped. Nothing was deleted." };
+    }
+    const noun = total === 1 ? "item" : "items";
+    return {
+      intent: "info",
+      title: permanent
+        ? `Stopped. Deleted ${succeeded} of ${total} ${noun}. Freed ${formatBytes(freedBytes)}.`
+        : `Stopped. Moved ${succeeded} of ${total} ${noun} (${formatBytes(freedBytes)}) to the Recycle Bin. Empty it to free the space.`,
+    };
+  }
+  if (succeeded === 0) return null;
+  const noun = succeeded === 1 ? "item" : "items";
+  // Recycled files still occupy the disk until the Recycle Bin is emptied.
+  return {
+    intent: "success",
+    title: permanent
+      ? `Deleted ${succeeded} ${noun}. Freed ${formatBytes(freedBytes)}.`
+      : `Moved ${succeeded} ${noun} (${formatBytes(freedBytes)}) to the Recycle Bin. Empty it to free the space.`,
+  };
+}
+
+export const MIN_CHANGE_BYTES = 10 * 1024 * 1024;
+
+export function formatSignedBytes(delta: number): string {
+  if (!Number.isFinite(delta) || delta === 0) return "0 B";
+  const sign = delta > 0 ? "+" : "−";
+  return `${sign}${formatBytes(Math.abs(delta))}`;
+}
+
+export function formatChangeSummary(
+  beforeBytes: number,
+  afterBytes: number,
+  takenMs: number
+): string {
+  const delta = afterBytes - beforeBytes;
+  const date = new Date(takenMs).toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+  if (Math.abs(delta) < MIN_CHANGE_BYTES) {
+    return `About the same as on ${date}`;
+  }
+  if (delta > 0) {
+    return `${formatBytes(delta)} more used than on ${date}`;
+  }
+  return `${formatBytes(-delta)} less used than on ${date}`;
+}
+
+export function formatChangeKind(
+  kind: "new" | "removed" | "grown" | "shrunk"
+): string {
+  switch (kind) {
+    // Saved scans leave out folders under 1 MB, so "new" can also mean "was tiny".
+    case "new":
+      return "New or was under 1 MB";
+    case "removed":
+      return "Deleted";
+    case "grown":
+      return "Grew";
+    case "shrunk":
+      return "Shrank";
+  }
+}

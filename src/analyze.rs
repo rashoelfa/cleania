@@ -160,6 +160,7 @@ impl Node {
 #[derive(Debug)]
 pub struct Tree {
     root_path: PathBuf,
+    canon_root: PathBuf,
     nodes: Vec<Node>,
     exts: Vec<Box<str>>,
     used_mft: bool,
@@ -295,7 +296,7 @@ fn round_up_cluster(len: u64, cluster: u64) -> u64 {
 }
 
 #[cfg(windows)]
-fn to_win_wide(path: &Path) -> Vec<u16> {
+pub(crate) fn to_win_wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
 
     const BACKSLASH: u16 = b'\\' as u16;
@@ -762,6 +763,7 @@ pub(crate) fn build_tree_bfs<K>(
     exts.shrink_to_fit();
 
     Ok(Tree {
+        canon_root: root_path.clone(),
         root_path,
         nodes,
         exts,
@@ -817,6 +819,24 @@ fn flatten_and_aggregate(
 /// Returns `Err("scan cancelled")` if `cancel` becomes `true`, or an error string if `root`
 /// cannot be accessed or exceeds the `u32` node limit.
 pub fn scan(
+    root: &Path,
+    cancel: &AtomicBool,
+    on_progress: impl Fn(&ScanProgress) + Sync,
+) -> Result<Tree, String> {
+    // A bare `C:` means the whole drive to the MFT scan, but the current folder to `canonicalize`.
+    #[cfg(windows)]
+    let drive_root = crate::mft::volume_root_drive(root).map(|d| PathBuf::from(format!(r"{d}:\")));
+    #[cfg(windows)]
+    let root = drive_root.as_deref().unwrap_or(root);
+    let canon_root = util::canon_win(&root.to_string_lossy());
+    let mut tree = scan_tree(root, cancel, on_progress)?;
+    if let Some(canon) = canon_root {
+        tree.canon_root = PathBuf::from(canon);
+    }
+    Ok(tree)
+}
+
+fn scan_tree(
     root: &Path,
     cancel: &AtomicBool,
     on_progress: impl Fn(&ScanProgress) + Sync,
@@ -908,10 +928,38 @@ impl Tree {
         &self.root_path
     }
 
+    /// Where the root really was when it was scanned. Deletes are checked against this, so a root
+    /// replaced by a junction after the scan can't redirect them.
+    #[must_use]
+    pub fn canon_root(&self) -> &Path {
+        &self.canon_root
+    }
+
     /// Whether this tree came from reading the NTFS MFT directly.
     #[must_use]
     pub fn used_mft(&self) -> bool {
         self.used_mft
+    }
+
+    pub(crate) fn dir_allocated(&self, id: NodeId) -> Option<(&str, u64)> {
+        let node = self.get_live(id)?;
+        node.is_dir()
+            .then_some((node.name.as_ref(), node.allocated))
+    }
+
+    pub(crate) fn push_child_dirs(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        let Some(parent) = self.get_live(id) else {
+            return;
+        };
+        if !parent.is_dir() || parent.child_len == 0 {
+            return;
+        }
+        for cid in parent.child_range() {
+            let child = &self.nodes[cid];
+            if !child.is_removed() && child.is_dir() {
+                out.push(cid as NodeId);
+            }
+        }
     }
 
     #[inline]
@@ -1210,6 +1258,8 @@ impl Tree {
         let mut heap: BinaryHeap<(Reverse<u64>, Reverse<u64>, NodeId)> =
             BinaryHeap::with_capacity(limit.min(1024));
 
+        // Siblings are popped together, so remembering one parent folder avoids most path rebuilds.
+        let mut parent_path: Option<(NodeId, PathBuf)> = None;
         while let Some(id) = stack.pop() {
             let node = &self.nodes[id as usize];
             if node.is_removed() {
@@ -1223,9 +1273,17 @@ impl Tree {
                 modified: node.modified,
             };
             let matched = query.matches(&candidate, || {
-                self.path(id)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
+                let full = match &parent_path {
+                    Some((pid, dir)) if *pid == node.parent => dir.join(&*node.name),
+                    _ => {
+                        let full = self.path(id).unwrap_or_default();
+                        if let Some(dir) = full.parent().filter(|_| id != 0) {
+                            parent_path = Some((node.parent, dir.to_path_buf()));
+                        }
+                        full
+                    }
+                };
+                full.to_string_lossy().into_owned()
             });
 
             if matched {
@@ -1611,7 +1669,9 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
     }
 }
 
-/// Delete a file or directory after verifying [`check_deletable`].
+/// Delete a file or directory under `root` after verifying [`check_deletable`].
+///
+/// `canon_root` is where `root` resolved to during the scan ([`Tree::canon_root`]).
 ///
 /// When `permanent` is `false`, moves the target to the OS Recycle Bin via `trash::delete`.
 /// When `permanent` is `true`, deletes directly without following symlinks, junctions, or mount
@@ -1619,28 +1679,104 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
 ///
 /// # Errors
 ///
-/// Returns an error if [`check_deletable`] rejects the path, metadata cannot be read, or deletion
-/// fails.
-pub fn delete_path(path: &Path, permanent: bool, prot: &util::ProtectedWin) -> Result<(), String> {
-    check_deletable(path, prot)?;
-
-    fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
-
-    if permanent {
-        let mut stats = util::CleanStats::default();
-        if !util::delete_entry_with(path, &mut stats, util::is_link) {
-            return Err(format!(
-                "could not delete {}: {} item(s) in use or access denied; the rest was deleted, scan again to refresh",
-                path.display(),
-                stats.skipped.max(1)
-            ));
-        }
-    } else {
-        trash::delete(path)
-            .map_err(|e| format!("failed to move {} to trash: {e}", path.display()))?;
+/// Returns an error if `path` is outside `root`, [`check_deletable`] rejects the path, handle
+/// verification fails, or deletion fails.
+pub fn delete_path(
+    root: &Path,
+    canon_root: &Path,
+    path: &Path,
+    permanent: bool,
+    prot: &util::ProtectedWin,
+) -> Result<(), String> {
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| format!("refusing path outside scan root: {}", path.display()))?;
+    if rel.as_os_str().is_empty()
+        || !rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "refusing path outside scan root: {}",
+            path.display()
+        ));
     }
 
-    Ok(())
+    check_deletable(path, prot)?;
+
+    #[cfg(windows)]
+    {
+        let expected = canon_root.join(rel);
+        let check_final_depth = |resolved: &str| {
+            let min_comps = if resolved.starts_with(r"\\") { 3 } else { 2 };
+            util::check_win_depth(resolved, prot, min_comps)
+        };
+
+        if permanent {
+            let mut stats = util::CleanStats::default();
+            let ok = crate::safe_delete::delete_entry_checked(
+                path,
+                &expected,
+                &mut stats,
+                crate::safe_delete::LinkPolicy::NameSurrogatesOnly,
+                check_final_depth,
+            )?;
+            if !ok {
+                return Err(format!(
+                    "could not delete {}: {} item(s) in use or access denied; the rest was deleted, scan again to refresh",
+                    path.display(),
+                    stats.skipped.max(1)
+                ));
+            }
+        } else {
+            let parent = path
+                .parent()
+                .ok_or_else(|| format!("cannot determine parent of {}", path.display()))?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| format!("cannot determine name of {}", path.display()))?;
+            let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
+            let allow_root_reparse = rel_parent.as_os_str().is_empty();
+            let expected_parent = canon_root.join(rel_parent);
+            let _parent_lock = crate::safe_delete::lock_parent_dir(
+                parent,
+                &expected_parent,
+                allow_root_reparse,
+                crate::win::is_admin(),
+                |final_parent| {
+                    let final_target = PathBuf::from(final_parent).join(name);
+                    check_final_depth(&final_target.to_string_lossy())
+                },
+            )?;
+            // trash::delete works by path; the lock keeps that path pointing at this parent. The item
+            // itself can still be replaced, but only by something else from the same folder.
+            trash::delete(&expected)
+                .map_err(|e| format!("failed to move {} to trash: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = canon_root;
+        fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+
+        if permanent {
+            let mut stats = util::CleanStats::default();
+            if !util::delete_entry_with(path, &mut stats, util::is_link) {
+                return Err(format!(
+                    "could not delete {}: {} item(s) in use or access denied; the rest was deleted, scan again to refresh",
+                    path.display(),
+                    stats.skipped.max(1)
+                ));
+            }
+        } else {
+            trash::delete(path)
+                .map_err(|e| format!("failed to move {} to trash: {e}", path.display()))?;
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1898,7 +2034,13 @@ mod tests {
         assert_eq!(names("*.bin >=70000").len(), 3);
         assert_eq!(names("=folder >200000"), ["beta"]);
         #[cfg(windows)]
-        assert_eq!(names(r"\beta\ *.bin").len(), 3);
+        {
+            assert_eq!(names(r"\beta\ *.bin").len(), 3);
+            assert_eq!(names(r"\beta\").len(), 4);
+            // alpha holds 4 files and 1 folder in total, across two levels.
+            assert_eq!(names(r"\alpha\").len(), 5);
+            assert_eq!(names(r"\alpha\nested\big.LOG"), ["big.LOG"]);
+        }
         assert!(tree.search(root_id, ">abc", 10, 0).is_err());
 
         // treemap min_bytes pruning (allocated) and depth 0.
@@ -1971,11 +2113,13 @@ mod tests {
 
         let target = fixture.path().join("alpha/diff_same.txt");
         assert!(target.exists());
-        delete_path(&target, true, &prot).expect("permanent delete fixture file");
+        let canon = PathBuf::from(util::canon_win(&fixture.path().to_string_lossy()).unwrap());
+        delete_path(fixture.path(), &canon, &target, true, &prot)
+            .expect("permanent delete fixture file");
         assert!(!target.exists());
 
         #[cfg(not(windows))]
-        assert!(delete_path(Path::new("/"), true, &prot).is_err());
+        assert!(delete_path(fixture.path(), fixture.path(), Path::new("/"), true, &prot).is_err());
     }
 
     #[test]
@@ -2201,7 +2345,7 @@ mod tests {
         symlink(&target_dir, victim.join("link_dir")).expect("symlink dir");
         symlink(&target_file, victim.join("link_file")).expect("symlink file");
 
-        delete_path(&victim, true, &empty_prot()).expect("delete victim dir");
+        delete_path(root, root, &victim, true, &empty_prot()).expect("delete victim dir");
 
         assert!(!victim.exists());
         assert_eq!(
