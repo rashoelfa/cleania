@@ -223,21 +223,29 @@ pub fn walk_localappdata_disks(
 }
 
 pub fn clean_dir_contents(root: &Path) -> CleanStats {
-    let mut stats = CleanStats::default();
-    let Ok(meta) = fs::symlink_metadata(root) else {
-        return stats;
-    };
-    if is_reparse_or_symlink(&meta) || !meta.is_dir() {
-        return stats;
+    #[cfg(windows)]
+    {
+        crate::safe_delete::clean_dir_contents(root)
     }
-    if let Ok(rd) = fs::read_dir(root) {
-        for e in rd.flatten() {
-            delete_entry(&e.path(), &mut stats);
+    #[cfg(not(windows))]
+    {
+        let mut stats = CleanStats::default();
+        let Ok(meta) = fs::symlink_metadata(root) else {
+            return stats;
+        };
+        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+            return stats;
         }
+        if let Ok(rd) = fs::read_dir(root) {
+            for e in rd.flatten() {
+                delete_entry(&e.path(), &mut stats);
+            }
+        }
+        stats
     }
-    stats
 }
 
+#[cfg(not(windows))]
 pub(crate) fn delete_entry_with(
     path: &Path,
     stats: &mut CleanStats,
@@ -284,7 +292,14 @@ pub(crate) fn delete_entry_with(
 }
 
 pub fn delete_entry(path: &Path, stats: &mut CleanStats) -> bool {
-    delete_entry_with(path, stats, is_reparse_or_symlink)
+    #[cfg(windows)]
+    {
+        crate::safe_delete::delete_entry(path, stats)
+    }
+    #[cfg(not(windows))]
+    {
+        delete_entry_with(path, stats, is_reparse_or_symlink)
+    }
 }
 
 pub fn run_cmd(program: &str, args: &[&str]) -> CmdResult {

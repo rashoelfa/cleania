@@ -295,7 +295,7 @@ fn round_up_cluster(len: u64, cluster: u64) -> u64 {
 }
 
 #[cfg(windows)]
-fn to_win_wide(path: &Path) -> Vec<u16> {
+pub(crate) fn to_win_wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
 
     const BACKSLASH: u16 = b'\\' as u16;
@@ -1611,7 +1611,7 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
     }
 }
 
-/// Delete a file or directory after verifying [`check_deletable`].
+/// Delete a file or directory under `root` after verifying [`check_deletable`].
 ///
 /// When `permanent` is `false`, moves the target to the OS Recycle Bin via `trash::delete`.
 /// When `permanent` is `true`, deletes directly without following symlinks, junctions, or mount
@@ -1619,28 +1619,106 @@ pub fn check_deletable(path: &Path, prot: &util::ProtectedWin) -> Result<(), Str
 ///
 /// # Errors
 ///
-/// Returns an error if [`check_deletable`] rejects the path, metadata cannot be read, or deletion
-/// fails.
-pub fn delete_path(path: &Path, permanent: bool, prot: &util::ProtectedWin) -> Result<(), String> {
-    check_deletable(path, prot)?;
-
-    fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
-
-    if permanent {
-        let mut stats = util::CleanStats::default();
-        if !util::delete_entry_with(path, &mut stats, util::is_link) {
-            return Err(format!(
-                "could not delete {}: {} item(s) in use or access denied; the rest was deleted, scan again to refresh",
-                path.display(),
-                stats.skipped.max(1)
-            ));
-        }
-    } else {
-        trash::delete(path)
-            .map_err(|e| format!("failed to move {} to trash: {e}", path.display()))?;
+/// Returns an error if `path` is outside `root`, [`check_deletable`] rejects the path, handle
+/// verification fails, or deletion fails.
+pub fn delete_path(
+    root: &Path,
+    path: &Path,
+    permanent: bool,
+    prot: &util::ProtectedWin,
+) -> Result<(), String> {
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| format!("refusing path outside scan root: {}", path.display()))?;
+    if rel.as_os_str().is_empty()
+        || !rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "refusing path outside scan root: {}",
+            path.display()
+        ));
     }
 
-    Ok(())
+    check_deletable(path, prot)?;
+
+    #[cfg(windows)]
+    {
+        let canon_root = util::canon_win(&root.to_string_lossy())
+            .ok_or_else(|| format!("does not exist or cannot access: {}", root.display()))?;
+        let expected = PathBuf::from(&canon_root).join(rel);
+        let check_final_depth = |resolved: &str| {
+            let min_comps = if resolved.starts_with(r"\\") { 3 } else { 2 };
+            util::check_win_depth(resolved, prot, min_comps)
+        };
+
+        if permanent {
+            let mut stats = util::CleanStats::default();
+            let ok = crate::safe_delete::delete_entry_checked(
+                path,
+                &expected,
+                &mut stats,
+                crate::safe_delete::LinkPolicy::NameSurrogatesOnly,
+                check_final_depth,
+            )?;
+            if !ok {
+                return Err(format!(
+                    "could not delete {}: {} item(s) in use or access denied; the rest was deleted, scan again to refresh",
+                    path.display(),
+                    stats.skipped.max(1)
+                ));
+            }
+        } else {
+            let parent = path
+                .parent()
+                .ok_or_else(|| format!("cannot determine parent of {}", path.display()))?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| format!("cannot determine name of {}", path.display()))?;
+            let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
+            let allow_root_reparse = rel_parent.as_os_str().is_empty();
+            let expected_parent = if allow_root_reparse {
+                PathBuf::from(&canon_root)
+            } else {
+                PathBuf::from(&canon_root).join(rel_parent)
+            };
+            let _parent_lock = crate::safe_delete::lock_parent_dir(
+                parent,
+                &expected_parent,
+                allow_root_reparse,
+                |final_parent| {
+                    let final_target = PathBuf::from(final_parent).join(name);
+                    check_final_depth(&final_target.to_string_lossy())
+                },
+            )?;
+            // Does not cover swapping the target leaf itself or entries inside it before or during path-based trash::delete.
+            trash::delete(&expected)
+                .map_err(|e| format!("failed to move {} to trash: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+
+        if permanent {
+            let mut stats = util::CleanStats::default();
+            if !util::delete_entry_with(path, &mut stats, util::is_link) {
+                return Err(format!(
+                    "could not delete {}: {} item(s) in use or access denied; the rest was deleted, scan again to refresh",
+                    path.display(),
+                    stats.skipped.max(1)
+                ));
+            }
+        } else {
+            trash::delete(path)
+                .map_err(|e| format!("failed to move {} to trash: {e}", path.display()))?;
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1971,11 +2049,11 @@ mod tests {
 
         let target = fixture.path().join("alpha/diff_same.txt");
         assert!(target.exists());
-        delete_path(&target, true, &prot).expect("permanent delete fixture file");
+        delete_path(fixture.path(), &target, true, &prot).expect("permanent delete fixture file");
         assert!(!target.exists());
 
         #[cfg(not(windows))]
-        assert!(delete_path(Path::new("/"), true, &prot).is_err());
+        assert!(delete_path(fixture.path(), Path::new("/"), true, &prot).is_err());
     }
 
     #[test]
@@ -2201,7 +2279,7 @@ mod tests {
         symlink(&target_dir, victim.join("link_dir")).expect("symlink dir");
         symlink(&target_file, victim.join("link_file")).expect("symlink file");
 
-        delete_path(&victim, true, &empty_prot()).expect("delete victim dir");
+        delete_path(root, &victim, true, &empty_prot()).expect("delete victim dir");
 
         assert!(!victim.exists());
         assert_eq!(

@@ -113,7 +113,7 @@ pub(crate) fn delete_items_in_tree(
             });
             continue;
         }
-        match analyze::delete_path(&path, permanent, prot) {
+        match analyze::delete_path(tree.root_path(), &path, permanent, prot) {
             Ok(()) => {
                 let freed_bytes = tree.remove(id);
                 results.push(DeleteResult {
