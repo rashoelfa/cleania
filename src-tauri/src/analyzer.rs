@@ -82,14 +82,14 @@ async fn with_tree<T: Send + 'static>(
     .map_err(|e| format!("Task failed: {e}"))?
 }
 
-fn build_delete_protection() -> util::ProtectedWin {
+fn build_delete_protection() -> Result<util::ProtectedWin, String> {
     let reg_vhdxs: Vec<String> = wsl::discover_distros()
-        .unwrap_or_default()
+        .map_err(|e| format!("Nothing was deleted: can't check WSL disks ({e})."))?
         .into_iter()
         .filter(|d| d.has_vhdx)
         .map(|d| d.vhdx_path)
         .collect();
-    util::build_protected_win(&reg_vhdxs)
+    Ok(util::build_protected_win(&reg_vhdxs))
 }
 
 pub(crate) fn delete_items_in_tree(
@@ -336,7 +336,7 @@ pub async fn analyze_delete(
                 return Err("No scan results available. Scan first.".to_string());
             }
         }
-        let prot = build_delete_protection();
+        let prot = build_delete_protection()?;
         delete_items_in_tree(&tree_lock, &ids, permanent, &prot, &cancel, |p| {
             let _ = on_progress.send(p);
         })

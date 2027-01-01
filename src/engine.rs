@@ -444,13 +444,22 @@ pub fn clean(report: &ScanReport, ids: &[String], mut on_item: impl FnMut(ItemEv
     // Read registered distro disks fresh: the report may predate a new distro or omit
     // them entirely (--skip-wsl). Registry only, so no WSL VM is started.
     let mut reg_vhdxs: Vec<String> = report.wsl_disks.iter().map(|d| d.path.clone()).collect();
-    if let Ok(distros) = wsl::discover_distros() {
-        reg_vhdxs.extend(
+    match wsl::discover_distros() {
+        Ok(distros) => reg_vhdxs.extend(
             distros
                 .into_iter()
                 .filter(|d| d.has_vhdx)
                 .map(|d| d.vhdx_path),
-        );
+        ),
+        // Without the list we can't tell which disks to protect. There is none outside Windows.
+        Err(e) if cfg!(windows) => {
+            for id in ids {
+                let result = err_result(id, format!("can't check WSL disks: {e}"));
+                on_item(ItemEvent::ItemDone { result });
+            }
+            return;
+        }
+        Err(_) => {}
     }
     let prot = build_protected_win(&reg_vhdxs);
     let mut homes: HashMap<String, Vec<String>> = HashMap::new();

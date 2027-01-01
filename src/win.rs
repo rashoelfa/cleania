@@ -479,7 +479,8 @@ pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
             b
         });
         let do_handle = s.spawn(|| {
-            let b = delivery_optimization_size();
+            // Takes seconds and only an administrator can clean it, so don't slow down other scans.
+            let b = is_admin().then(delivery_optimization_size).flatten();
             tick(step);
             b
         });
