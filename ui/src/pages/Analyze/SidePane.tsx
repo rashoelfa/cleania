@@ -597,7 +597,7 @@ export function SidePane({
                     onKeyDown={
                       interactive
                         ? (e) => {
-                            if (e.key === "Enter") {
+                            if (e.key === "Enter" || e.key === " ") {
                               e.preventDefault();
                               onSelectNode(row.id!);
                             }

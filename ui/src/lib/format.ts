@@ -169,8 +169,9 @@ export function formatChangeKind(
   kind: "new" | "removed" | "grown" | "shrunk"
 ): string {
   switch (kind) {
+    // Saved scans leave out folders under 1 MB, so "new" can also mean "was tiny".
     case "new":
-      return "New";
+      return "New or was under 1 MB";
     case "removed":
       return "Deleted";
     case "grown":

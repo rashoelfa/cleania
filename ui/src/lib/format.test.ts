@@ -194,7 +194,7 @@ describe("change formatting helpers", () => {
   });
 
   it("maps change kinds to labels", () => {
-    expect(formatChangeKind("new")).toBe("New");
+    expect(formatChangeKind("new")).toBe("New or was under 1 MB");
     expect(formatChangeKind("removed")).toBe("Deleted");
     expect(formatChangeKind("grown")).toBe("Grew");
     expect(formatChangeKind("shrunk")).toBe("Shrank");

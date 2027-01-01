@@ -81,7 +81,7 @@ Scanning in Analyze also runs a Cleaner scan, so junk results are ready when you
 > [!TIP]
 > For the fast NTFS scan, click **Restart as administrator** at the bottom left. You also need admin rights to clean system folders and compact WSL disks.
 
-To update one folder without scanning the whole drive again, right-click it and choose **Rescan folder**. To save the results as a spreadsheet, choose **Export to CSV…**, which lists every file and folder inside it. Both are also next to the folder path, for the folder you're viewing. After each full scan, Cleania saves a compact folder-level snapshot (folder names and sizes only, on this PC, keeping the last 10 scans per drive in `%LOCALAPPDATA%\cleania\history`) so the **Changes** tab can show what grew or shrank since an earlier scan.
+To update one folder without scanning the whole drive again, right-click it and choose **Rescan folder**. To save the results as a spreadsheet, choose **Export to CSV…**, which lists every file and folder inside it. Both are also next to the folder path, for the folder you're viewing. After your second scan of a drive, the **Changes** tab shows which folders grew or shrank. Scans with and without admin rights see different files, so they are compared separately.
 
 ### Search
 

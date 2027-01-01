@@ -550,9 +550,11 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
   const handleToggleGroupSelection = useCallback((selectableIds: string[]) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      const allChecked = selectableIds.every((id) => next.has(id));
+      // A partly ticked group clears first: one click must not tick items left off on purpose,
+      // such as AI models.
+      const anyChecked = selectableIds.some((id) => next.has(id));
       for (const id of selectableIds) {
-        if (allChecked) next.delete(id);
+        if (anyChecked) next.delete(id);
         else next.add(id);
       }
       return next;
