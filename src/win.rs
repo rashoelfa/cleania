@@ -528,24 +528,33 @@ pub fn drive_info() -> DriveInfo {
     }
 }
 
+/// Measured on disk: Windows' own total keeps the size items had when they were deleted, which is
+/// far too high once a deleted folder has lost files.
 fn recycle_bin_size() -> u64 {
-    native::recycle_bin_size()
+    native::recycle_bin_dirs().iter().map(|d| dir_size(d)).sum()
 }
 
 #[cfg(windows)]
 mod native {
-    use std::mem::size_of;
+    use std::mem::{size_of, size_of_val};
+    use std::path::{Path, PathBuf};
     use std::ptr;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, S_OK};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{
-        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
     };
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows_sys::Win32::UI::Shell::{
         SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO,
         SHQueryRecycleBinW,
     };
+
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
 
     struct HandleGuard(HANDLE);
 
@@ -558,15 +567,18 @@ mod native {
         }
     }
 
-    pub(super) fn is_admin() -> bool {
+    fn open_process_token() -> Option<HandleGuard> {
         let mut token: HANDLE = ptr::null_mut();
         // SAFETY: GetCurrentProcess returns a pseudo-handle valid for the current process,
         // and `token` is a valid out-pointer.
         let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
-        if ok == 0 {
+        (ok != 0).then(|| HandleGuard(token))
+    }
+
+    pub(super) fn is_admin() -> bool {
+        let Some(token) = open_process_token() else {
             return false;
-        }
-        let token = HandleGuard(token);
+        };
         let mut elevation = TOKEN_ELEVATION::default();
         let mut ret_len = 0u32;
         // SAFETY: `token.0` is an open TOKEN_QUERY handle; `elevation` is writable for
@@ -603,17 +615,60 @@ mod native {
         }
     }
 
-    pub(super) fn recycle_bin_size() -> u64 {
-        let mut info = SHQUERYRBINFO {
-            cbSize: size_of::<SHQUERYRBINFO>() as u32,
-            ..Default::default()
+    /// This user's Recycle Bin folder on every drive; emptying the bin touches only these.
+    pub(super) fn recycle_bin_dirs() -> Vec<PathBuf> {
+        let Some(sid) = current_user_sid() else {
+            return Vec::new();
         };
-        // SAFETY: `null` queries all drives; `info.cbSize` is initialized as required.
-        let hr = unsafe { SHQueryRecycleBinW(ptr::null(), &mut info) };
-        if hr == S_OK {
-            info.i64Size.max(0) as u64
-        } else {
-            0
+        // SAFETY: `GetLogicalDrives` takes no arguments and returns a bitmask of drive letters.
+        let mask = unsafe { GetLogicalDrives() };
+        ('A'..='Z')
+            .enumerate()
+            .filter(|(bit, _)| mask & (1 << bit) != 0)
+            .map(|(_, letter)| format!("{letter}:\\"))
+            .filter(|root| {
+                let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+                // SAFETY: `wide` is NUL-terminated UTF-16.
+                let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+                kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE
+            })
+            .map(|root| Path::new(&root).join("$Recycle.Bin").join(&sid))
+            .collect()
+    }
+
+    fn current_user_sid() -> Option<String> {
+        let token = open_process_token()?;
+        // u64 keeps the buffer aligned for TOKEN_USER; a SID is at most 68 bytes.
+        let mut buf = [0u64; 16];
+        let mut ret_len = 0u32;
+        // SAFETY: `token.0` is an open TOKEN_QUERY handle and `buf` is writable for the size passed.
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                size_of_val(&buf) as u32,
+                &mut ret_len,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let mut wide: *mut u16 = ptr::null_mut();
+        // SAFETY: the call above filled `buf` with a TOKEN_USER whose SID pointer points into `buf`.
+        let ok = unsafe {
+            let user = &*buf.as_ptr().cast::<TOKEN_USER>();
+            ConvertSidToStringSidW(user.User.Sid, &mut wide)
+        };
+        if ok == 0 {
+            return None;
+        }
+        // SAFETY: on success `wide` is a NUL-terminated string that we must free with LocalFree.
+        unsafe {
+            let len = (0..).take_while(|&i| *wide.add(i) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
+            LocalFree(wide.cast());
+            Some(sid)
         }
     }
 
@@ -653,8 +708,8 @@ mod native {
         (0, 0)
     }
 
-    pub(super) fn recycle_bin_size() -> u64 {
-        0
+    pub(super) fn recycle_bin_dirs() -> Vec<std::path::PathBuf> {
+        Vec::new()
     }
 
     pub(super) fn empty_recycle_bin() -> Result<(), String> {

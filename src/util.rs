@@ -80,7 +80,7 @@ fn walk_subtree<T>(
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let p = e.path();
-            let Ok(m) = fs::symlink_metadata(&p) else {
+            let Ok(m) = e.metadata() else {
                 continue;
             };
             if !is_reparse_or_symlink(&m)
@@ -117,7 +117,8 @@ pub fn par_walk<T: Default + Send>(
     let mut dirs = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
-        let Ok(m) = fs::symlink_metadata(&p) else {
+        // Comes with the folder listing on Windows; a stat by path would open every file.
+        let Ok(m) = e.metadata() else {
             continue;
         };
         if !is_reparse_or_symlink(&m)
