@@ -291,6 +291,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     paths: [],
     devCaches: true,
     docker: false,
+    devMinAgeDays: 0,
   });
   const [report, setReport] = useState<ScanReport | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -387,6 +388,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
           paths: [...s.paths],
           devCaches: s.devCaches,
           docker: s.docker,
+          devMinAgeDays: s.devMinAgeDays,
         },
         setScanPercent
       );
@@ -398,7 +400,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
       for (const g of rep.groups) {
         const hideZero = shouldHideZeroBytes(g.id);
         for (const it of g.items) {
-          if (hideZero && it.bytes === 0) continue;
+          if (hideZero && it.bytes === 0 && !it.sizeUnknown) continue;
           if (it.selected && (!it.needsAdmin || rep.admin)) {
             nextSelected.add(it.id);
           }
@@ -470,7 +472,9 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     for (const g of report.groups) {
       const hideZero = shouldHideZeroBytes(g.id);
       const items = hideZero
-        ? g.items.filter((it) => it.bytes > 0 || itemState.has(it.id))
+        ? g.items.filter(
+            (it) => it.bytes > 0 || it.sizeUnknown || itemState.has(it.id)
+          )
         : g.items;
       if (g.id === "custom") {
         customGroup = { ...g, items };
@@ -482,18 +486,22 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
     return out;
   }, [report, itemState]);
 
-  const selectedBytes = useMemo(() => {
-    if (!report) return 0;
+  const { selectedBytes, hasSelectedUnknown } = useMemo(() => {
+    if (!report) return { selectedBytes: 0, hasSelectedUnknown: false };
     let total = 0;
+    let unknown = false;
     for (const g of displayGroups) {
       for (const it of g.items) {
         if (isSelectable(it) && selectedIds.has(it.id)) {
           total += it.bytes;
+          if (it.sizeUnknown) unknown = true;
         }
       }
     }
-    return total;
+    return { selectedBytes: total, hasSelectedUnknown: unknown };
   }, [report, displayGroups, selectedIds, isSelectable]);
+
+  const canClean = selectedBytes > 0 || hasSelectedUnknown;
 
   const { adminOnlyCount, adminOnlyBytes } = useMemo(() => {
     if (!report || report.admin) {
@@ -702,7 +710,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
   const handleOpenCleanAndCompact = () => {
     if (phase !== "idle" || !report || !compactAllowed) return;
     const ids = getSelectedIds();
-    if (ids.length === 0 || selectedBytes <= 0) return;
+    if (ids.length === 0 || !canClean) return;
     setCleanFirst({
       bytes: selectedBytes,
       run: async (onProgress) => {
@@ -1006,7 +1014,7 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
             {disks.length > 0 && (
               <Button
                 appearance="secondary"
-                disabled={busy || !compactAllowed || selectedBytes <= 0}
+                disabled={busy || !compactAllowed || !canClean}
                 onClick={handleOpenCleanAndCompact}
               >
                 Clean and compact
@@ -1014,14 +1022,16 @@ export function CleanerPage({ onAdminChanged, scanToken }: CleanerPageProps) {
             )}
             <Button
               appearance="primary"
-              disabled={busy || !report || selectedBytes <= 0}
+              disabled={busy || !report || !canClean}
               onClick={() => void handleClean()}
             >
               {phase === "cleaning"
                 ? "Cleaning"
-                : !report || selectedBytes <= 0
+                : !report || !canClean
                   ? "Nothing selected"
-                  : `Clean ${formatBytes(selectedBytes)}`}
+                  : selectedBytes > 0
+                    ? `Clean ${formatBytes(selectedBytes)}`
+                    : "Clean"}
             </Button>
           </div>
         </div>

@@ -90,6 +90,7 @@ export interface Settings {
   paths: string[];
   devCaches: boolean;
   docker: boolean;
+  devMinAgeDays: number;
 }
 
 export interface ScanOptions {
@@ -97,6 +98,7 @@ export interface ScanOptions {
   paths: string[];
   devCaches: boolean;
   docker: boolean;
+  devMinAgeDays?: number;
   skipWindows?: boolean;
   skipWsl?: boolean;
 }
@@ -112,6 +114,7 @@ export interface Item {
   title: string;
   location: string;
   bytes: number;
+  sizeUnknown?: boolean;
   selected: boolean;
   needsAdmin: boolean;
   note: string | null;

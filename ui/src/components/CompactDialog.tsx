@@ -496,8 +496,9 @@ export function CompactDialog({
               <>
                 {cleanFirst && (
                   <Text className={styles.stepLine}>
-                    {formatBytes(cleanFirst.bytes)} of selected items will be
-                    cleaned first.
+                    {cleanFirst.bytes > 0
+                      ? `${formatBytes(cleanFirst.bytes)} of selected items will be cleaned first.`
+                      : "Selected items will be cleaned first."}
                   </Text>
                 )}
                 <ul className={styles.diskList}>

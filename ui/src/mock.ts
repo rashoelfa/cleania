@@ -882,6 +882,7 @@ let mockSettings: Settings = {
   paths: [],
   devCaches: true,
   docker: false,
+  devMinAgeDays: 0,
 };
 
 let cleanerDrive: DriveInfo = {
@@ -901,6 +902,7 @@ export async function cleaner_settings(): Promise<Settings> {
     paths: [...mockSettings.paths],
     devCaches: mockSettings.devCaches,
     docker: mockSettings.docker,
+    devMinAgeDays: mockSettings.devMinAgeDays,
   };
 }
 
@@ -910,6 +912,7 @@ export async function cleaner_save_settings(args: { settings: Settings }): Promi
     paths: [...args.settings.paths],
     devCaches: Boolean(args.settings.devCaches),
     docker: Boolean(args.settings.docker),
+    devMinAgeDays: Math.max(0, Math.floor(Number(args.settings.devMinAgeDays) || 0)),
   };
 }
 
@@ -928,10 +931,68 @@ export async function cleaner_scan(args: {
     if (g.id === "dev" && opts.devRoots.length === 0) continue;
     if (g.id === "caches" && !opts.devCaches) continue;
     if (g.id === "custom") continue;
+    const items = g.items.map((it) => ({ ...it }));
+    if (g.id === "windows") {
+      items.push(
+        {
+          id: "win.deliveryOptimization",
+          title: "Delivery Optimization files",
+          location: "Delivery Optimization cache",
+          bytes: 612_368_384,
+          sizeUnknown: false,
+          selected: true,
+          needsAdmin: true,
+          note: "Update files Windows keeps to share with other PCs.",
+        },
+        {
+          id: "win.componentStore",
+          title: "Old Windows update files",
+          location: "Windows component store",
+          bytes: 0,
+          sizeUnknown: true,
+          selected: false,
+          needsAdmin: true,
+          note: "Removes replaced versions of Windows updates. Size isn't known beforehand and it can take 10 minutes or more.",
+        }
+      );
+    } else if (g.id === "caches") {
+      items.push(
+        {
+          id: "cache.win.nuget",
+          title: "NuGet packages",
+          location: "C:\\Users\\rashoelfa\\.nuget\\packages",
+          bytes: 943_718_400,
+          sizeUnknown: false,
+          selected: true,
+          needsAdmin: false,
+          note: "Projects download them again on the next restore.",
+        },
+        {
+          id: "cache.win.gradle",
+          title: "Gradle cache",
+          location: "C:\\Users\\rashoelfa\\.gradle\\caches",
+          bytes: 628_097_024,
+          sizeUnknown: false,
+          selected: true,
+          needsAdmin: false,
+          note: "Projects download it again on the next build.",
+        },
+        {
+          id: "cache.win.ollama",
+          title: "Ollama models",
+          location: "C:\\Users\\rashoelfa\\.ollama\\models",
+          bytes: 4_831_838_208,
+          sizeUnknown: false,
+          selected: false,
+          needsAdmin: false,
+          note: "Models can take hours to download again.",
+        }
+      );
+    }
     groups.push({
       id: g.id,
       title: g.title,
-      items: g.items.map((it) => ({ ...it })),
+      items,
     });
   }
 
@@ -1013,6 +1074,10 @@ export async function cleaner_clean(args: {
         skipped: 0,
         error: "In use by another program. Close it and try again.",
       };
+    } else if (id === "win.componentStore") {
+      const freed = 1_932_735_283;
+      totalFreed += freed;
+      result = { id, freedBytes: freed, skipped: 0, error: null };
     } else if (id === skippedId) {
       const freed = Math.max(0, Math.round(bytes * 0.885));
       totalFreed += freed;
