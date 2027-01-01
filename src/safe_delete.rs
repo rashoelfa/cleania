@@ -1248,4 +1248,15 @@ mod tests {
         assert_eq!((stats.freed, stats.skipped), (5, 0));
         assert!(!file.exists());
     }
+
+    /// Needs a real Recycle Bin, so CI runs it by name (elevated, where the guard file is required).
+    #[test]
+    #[ignore]
+    fn recycle_moves_item_while_parent_is_locked() {
+        let tmp = TempDir::new("recycle");
+        let file = tmp.path().join("cleania-test-recycle.txt");
+        write_file(&file, b"recycle me");
+        analyze::delete_path(tmp.path(), tmp.path(), &file, false, &empty_prot()).expect("recycle");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 }

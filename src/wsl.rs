@@ -527,8 +527,11 @@ mod native {
             // SAFETY: `sub_name` is null-terminated UTF-16; `root.0` is an open registry key.
             let open_status =
                 unsafe { RegOpenKeyExW(root.0, sub_name.as_ptr(), 0, KEY_READ, &mut sub_key) };
-            if open_status != ERROR_SUCCESS {
+            if open_status == ERROR_FILE_NOT_FOUND {
                 continue;
+            }
+            if open_status != ERROR_SUCCESS {
+                return Err(format!("registry query failed (error {open_status})"));
             }
             let sub_key = RegKey(sub_key);
             let dist_name = read_reg_string(sub_key.0, "DistributionName");

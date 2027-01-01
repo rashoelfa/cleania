@@ -823,6 +823,11 @@ pub fn scan(
     cancel: &AtomicBool,
     on_progress: impl Fn(&ScanProgress) + Sync,
 ) -> Result<Tree, String> {
+    // A bare `C:` means the whole drive to the MFT scan, but the current folder to `canonicalize`.
+    #[cfg(windows)]
+    let drive_root = crate::mft::volume_root_drive(root).map(|d| PathBuf::from(format!(r"{d}:\")));
+    #[cfg(windows)]
+    let root = drive_root.as_deref().unwrap_or(root);
     let canon_root = util::canon_win(&root.to_string_lossy());
     let mut tree = scan_tree(root, cancel, on_progress)?;
     if let Some(canon) = canon_root {
