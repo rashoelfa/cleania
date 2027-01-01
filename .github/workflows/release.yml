@@ -66,6 +66,7 @@ jobs:
           cargo test --workspace --locked
           # Runners are elevated: compare the NTFS file-table scan against a folder walk.
           cargo test --locked -p cleania --lib mft_matches_walk -- --ignored
+          cargo test --locked -p cleania --lib recycle_moves_item_while_parent_is_locked -- --ignored
 
       - name: Build and release installers
         uses: tauri-apps/tauri-action@v1

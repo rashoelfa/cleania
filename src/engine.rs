@@ -14,6 +14,7 @@ pub struct ScanOptions {
     pub docker: bool,
     pub skip_windows: bool,
     pub skip_wsl: bool,
+    pub dev_min_age_days: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +32,8 @@ pub struct Item {
     pub title: String,
     pub location: String,
     pub bytes: u64,
+    #[serde(default)]
+    pub size_unknown: bool,
     pub selected: bool,
     pub needs_admin: bool,
     pub note: Option<String>,
@@ -318,7 +321,7 @@ fn scan_inner(
             if dev_targets.is_empty() {
                 (Vec::new(), Vec::new())
             } else {
-                progress.run_unit(|tick| dev::scan_dev(&dev_targets, tick))
+                progress.run_unit(|tick| dev::scan_dev(&dev_targets, opts.dev_min_age_days, tick))
             }
         });
         let h_caches = s.spawn(|| {
@@ -441,13 +444,22 @@ pub fn clean(report: &ScanReport, ids: &[String], mut on_item: impl FnMut(ItemEv
     // Read registered distro disks fresh: the report may predate a new distro or omit
     // them entirely (--skip-wsl). Registry only, so no WSL VM is started.
     let mut reg_vhdxs: Vec<String> = report.wsl_disks.iter().map(|d| d.path.clone()).collect();
-    if let Ok(distros) = wsl::discover_distros() {
-        reg_vhdxs.extend(
+    match wsl::discover_distros() {
+        Ok(distros) => reg_vhdxs.extend(
             distros
                 .into_iter()
                 .filter(|d| d.has_vhdx)
                 .map(|d| d.vhdx_path),
-        );
+        ),
+        // Without the list we can't tell which disks to protect. There is none outside Windows.
+        Err(e) if cfg!(windows) => {
+            for id in ids {
+                let result = err_result(id, format!("can't check WSL disks: {e}"));
+                on_item(ItemEvent::ItemDone { result });
+            }
+            return;
+        }
+        Err(_) => {}
     }
     let prot = build_protected_win(&reg_vhdxs);
     let mut homes: HashMap<String, Vec<String>> = HashMap::new();
@@ -557,6 +569,7 @@ mod tests {
                     title: "Temporary files".into(),
                     location: r"C:\Users\me\AppData\Local\Temp".into(),
                     bytes: 4_294_967_296,
+                    size_unknown: false,
                     selected: true,
                     needs_admin: false,
                     note: None,
@@ -575,6 +588,7 @@ mod tests {
         assert!(json.contains("\"totalBytes\":511101108224"));
         assert!(json.contains("\"freeBytes\":31782305792"));
         assert!(json.contains("\"launchedFromWsl\":true"));
+        assert!(json.contains("\"sizeUnknown\":false"));
         assert!(json.contains("\"needsAdmin\":false"));
         assert!(json.contains("\"note\":null"));
         assert!(json.contains("\"wslDisks\""));
@@ -598,11 +612,12 @@ mod tests {
                 docker: false,
                 skip_windows: false,
                 skip_wsl: false,
+                dev_min_age_days: 0,
             }
         );
-        let skip_json = r#"{"skipWindows":true,"skipWsl":true}"#;
+        let skip_json = r#"{"skipWindows":true,"skipWsl":true,"devMinAgeDays":14}"#;
         let skip_opts: ScanOptions = serde_json::from_str(skip_json).unwrap();
-        assert!(skip_opts.skip_windows && skip_opts.skip_wsl);
+        assert!(skip_opts.skip_windows && skip_opts.skip_wsl && skip_opts.dev_min_age_days == 14);
         let partial: ScanOptions = serde_json::from_str("{}").unwrap();
         assert_eq!(partial, ScanOptions::default());
     }

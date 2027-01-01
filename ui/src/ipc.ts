@@ -5,6 +5,8 @@ import type {
   CleanResponse,
   CompactEvent,
   CompactResponse,
+  Comparison,
+  DeleteProgress,
   DeleteReport,
   DriveView,
   ExportReport,
@@ -18,6 +20,7 @@ import type {
   ScanProgress,
   ScanReport,
   Settings,
+  SnapshotInfo,
   TreemapNode,
 } from "./types";
 
@@ -150,12 +153,19 @@ export async function analyzeSearch(
 
 export async function analyzeDelete(
   ids: NodeId[],
-  permanent: boolean
+  permanent: boolean,
+  onProgress: (p: DeleteProgress) => void
 ): Promise<DeleteReport> {
   if (!isTauriHost()) {
-    return (await getMock()).analyze_delete({ ids, permanent });
+    return (await getMock()).analyze_delete({ ids, permanent, onProgress });
   }
-  return invoke<DeleteReport>("analyze_delete", { ids, permanent });
+  const channel = new Channel<DeleteProgress>();
+  channel.onmessage = onProgress;
+  return invoke<DeleteReport>("analyze_delete", {
+    ids,
+    permanent,
+    onProgress: channel,
+  });
 }
 
 export async function analyzeRescan(
@@ -176,6 +186,20 @@ export async function analyzeExport(id: NodeId): Promise<ExportReport | null> {
     return (await getMock()).analyze_export({ id, tzOffsetMin });
   }
   return invoke<ExportReport | null>("analyze_export", { id, tzOffsetMin });
+}
+
+export async function analyzeHistory(): Promise<SnapshotInfo[]> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_history();
+  }
+  return invoke<SnapshotInfo[]>("analyze_history");
+}
+
+export async function analyzeCompare(snapshotId: string): Promise<Comparison> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_compare({ snapshotId });
+  }
+  return invoke<Comparison>("analyze_compare", { snapshotId });
 }
 
 export async function cleanerSettings(): Promise<Settings> {
