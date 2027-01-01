@@ -756,12 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_registry_and_fmt() {
-        let parsed = wsl::parse_registry_lines(
-            "Ubuntu|\\\\?\\C:\\Users\\me\\AppData\\Local\\Packages\\Ubuntu\\LocalState\r\nbad\r\n",
-        );
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].name, "Ubuntu");
+    fn test_fmt_and_wsl_detection() {
         assert_eq!(fmt_size(0), "0 B");
         assert_eq!(fmt_size(1536 * 1024), "1.5 MiB");
         assert!(wsl::is_wsl_path(Path::new(

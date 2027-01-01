@@ -569,8 +569,8 @@ mod native {
         let token = HandleGuard(token);
         let mut elevation = TOKEN_ELEVATION::default();
         let mut ret_len = 0u32;
-        // SAFETY: `token.0` is an open TOKEN_QUERY handle; `elevation` is sized to match
-        // TokenElevationInformationLength.
+        // SAFETY: `token.0` is an open TOKEN_QUERY handle; `elevation` is writable for
+        // the size passed.
         let ok = unsafe {
             GetTokenInformation(
                 token.0,

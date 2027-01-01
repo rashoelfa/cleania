@@ -22,7 +22,7 @@ pub struct WslScan {
     pub errors: Vec<String>,
 }
 
-pub fn distro_from_registry(name: Option<&str>, base_path: Option<&str>) -> Option<Distro> {
+fn distro_from_registry(name: Option<&str>, base_path: Option<&str>) -> Option<Distro> {
     let name = name?.trim();
     let base = base_path?.trim();
     let base = base.strip_prefix(r"\\?\").unwrap_or(base);
@@ -31,15 +31,6 @@ pub fn distro_from_registry(name: Option<&str>, base_path: Option<&str>) -> Opti
         vhdx_path: format!("{}\\ext4.vhdx", base.trim_end_matches(['\\', '/'])),
         has_vhdx: false,
     })
-}
-
-pub fn parse_registry_lines(raw: &str) -> Vec<Distro> {
-    raw.lines()
-        .filter_map(|line| {
-            let (name, base) = line.trim().split_once('|')?;
-            distro_from_registry(Some(name), Some(base))
-        })
-        .collect()
 }
 
 pub fn discover_distros() -> Result<Vec<Distro>, String> {
@@ -380,7 +371,7 @@ pub fn has_wsl_ancestor(names: &str) -> bool {
     })
 }
 
-pub fn walk_ancestor_names(start_pid: u32, procs: &[(u32, u32, String)]) -> String {
+fn walk_ancestor_names(start_pid: u32, procs: &[(u32, u32, String)]) -> String {
     let mut visited = HashSet::new();
     let mut id = start_pid;
     let mut out = String::new();
@@ -525,10 +516,11 @@ mod native {
             if status == ERROR_NO_MORE_ITEMS {
                 break;
             }
-            index += 1;
+            // A partial list would leave some distro disks unprotected, so give up instead.
             if status != ERROR_SUCCESS {
-                continue;
+                return Err(format!("registry query failed (error {status})"));
             }
+            index += 1;
             let mut sub_name = name_buf[..name_len as usize].to_vec();
             sub_name.push(0);
             let mut sub_key: HKEY = ptr::null_mut();
