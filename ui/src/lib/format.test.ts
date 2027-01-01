@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   formatBytes,
+  formatChangeKind,
+  formatChangeSummary,
   formatDeleteProgressText,
   formatDeleteToast,
   formatPercent,
+  formatSignedBytes,
   shortPathLabel,
   truncateMiddle,
 } from "./format";
@@ -159,5 +162,41 @@ describe("formatDeleteToast", () => {
         cancelled: false,
       })
     ).toBeNull();
+  });
+});
+
+describe("change formatting helpers", () => {
+  const MB = 1024 * 1024;
+  const GB = 1024 * MB;
+
+  it("formats signed bytes with a real minus sign", () => {
+    expect(formatSignedBytes(0)).toBe("0 B");
+    expect(formatSignedBytes(3.2 * GB)).toBe("+3.2 GB");
+    expect(formatSignedBytes(-1.1 * GB)).toBe("−1.1 GB");
+  });
+
+  it("formats change summary lines", () => {
+    const ms = new Date(2026, 11, 28, 12, 0).getTime();
+    const date = new Date(ms).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+    expect(formatChangeSummary(100 * GB, 100 * GB + 5 * MB, ms)).toBe(
+      `About the same as on ${date}`
+    );
+    expect(formatChangeSummary(100 * GB, 112.4 * GB, ms)).toBe(
+      `12.4 GB more used than on ${date}`
+    );
+    expect(formatChangeSummary(112.4 * GB, 100 * GB, ms)).toBe(
+      `12.4 GB less used than on ${date}`
+    );
+  });
+
+  it("maps change kinds to labels", () => {
+    expect(formatChangeKind("new")).toBe("New");
+    expect(formatChangeKind("removed")).toBe("Deleted");
+    expect(formatChangeKind("grown")).toBe("Grew");
+    expect(formatChangeKind("shrunk")).toBe("Shrank");
   });
 });

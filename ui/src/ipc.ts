@@ -5,6 +5,7 @@ import type {
   CleanResponse,
   CompactEvent,
   CompactResponse,
+  Comparison,
   DeleteProgress,
   DeleteReport,
   DriveView,
@@ -19,6 +20,7 @@ import type {
   ScanProgress,
   ScanReport,
   Settings,
+  SnapshotInfo,
   TreemapNode,
 } from "./types";
 
@@ -184,6 +186,20 @@ export async function analyzeExport(id: NodeId): Promise<ExportReport | null> {
     return (await getMock()).analyze_export({ id, tzOffsetMin });
   }
   return invoke<ExportReport | null>("analyze_export", { id, tzOffsetMin });
+}
+
+export async function analyzeHistory(): Promise<SnapshotInfo[]> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_history();
+  }
+  return invoke<SnapshotInfo[]>("analyze_history");
+}
+
+export async function analyzeCompare(snapshotId: string): Promise<Comparison> {
+  if (!isTauriHost()) {
+    return (await getMock()).analyze_compare({ snapshotId });
+  }
+  return invoke<Comparison>("analyze_compare", { snapshotId });
 }
 
 export async function cleanerSettings(): Promise<Settings> {

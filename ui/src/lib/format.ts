@@ -136,3 +136,46 @@ export function formatDeleteToast(opts: {
       : `Moved ${succeeded} ${noun} (${formatBytes(freedBytes)}) to the Recycle Bin. Empty it to free the space.`,
   };
 }
+
+export const MIN_CHANGE_BYTES = 10 * 1024 * 1024;
+
+export function formatSignedBytes(delta: number): string {
+  if (!Number.isFinite(delta) || delta === 0) return "0 B";
+  const sign = delta > 0 ? "+" : "−";
+  return `${sign}${formatBytes(Math.abs(delta))}`;
+}
+
+export function formatChangeSummary(
+  beforeBytes: number,
+  afterBytes: number,
+  takenMs: number
+): string {
+  const delta = afterBytes - beforeBytes;
+  const date = new Date(takenMs).toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+  if (Math.abs(delta) < MIN_CHANGE_BYTES) {
+    return `About the same as on ${date}`;
+  }
+  if (delta > 0) {
+    return `${formatBytes(delta)} more used than on ${date}`;
+  }
+  return `${formatBytes(-delta)} less used than on ${date}`;
+}
+
+export function formatChangeKind(
+  kind: "new" | "removed" | "grown" | "shrunk"
+): string {
+  switch (kind) {
+    case "new":
+      return "New";
+    case "removed":
+      return "Deleted";
+    case "grown":
+      return "Grew";
+    case "shrunk":
+      return "Shrank";
+  }
+}

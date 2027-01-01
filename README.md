@@ -25,6 +25,7 @@ A fast disk space analyzer and junk cleaner for Windows 10 and 11, with WSL2 sup
 
 - **Fast scanning:** As administrator on an NTFS drive, Cleania reads the Master File Table directly, like WizTree. A full `C:` scan with about 670,000 files took a few seconds on the author's machine. Without admin rights, it scans folders in parallel instead.
 - **Clear view of what uses space:** A folder tree sorted by space on disk, a treemap colored by file type, a file types breakdown and a list of the largest files. Cloud-only, compressed and sparse files count for what they really use.
+- **See what grew:** Compare any drive scan with earlier scans in the **Changes** tab to spot new, deleted, grown or shrunk folders. Only folder names and sizes are stored, on this PC, for the last 10 scans per drive, in `%LOCALAPPDATA%\cleania\history`.
 - **Advanced search:** Find files by wildcard, size, date, path or regular expression, for example `*.mp4 >=500m <2025/01/01`. See [Search](#search).
 - **Delete from anywhere:** Tick any files or folders on the drive, not just preset junk locations, and move them to the Recycle Bin or delete them permanently.
 - **Junk cleaner:** Clears Windows temp files, crash dumps, update downloads, package caches, project build folders and Docker leftovers.
@@ -80,7 +81,7 @@ Scanning in Analyze also runs a Cleaner scan, so junk results are ready when you
 > [!TIP]
 > For the fast NTFS scan, click **Restart as administrator** at the bottom left. You also need admin rights to clean system folders and compact WSL disks.
 
-To update one folder without scanning the whole drive again, right-click it and choose **Rescan folder**. To save the results as a spreadsheet, choose **Export to CSV…**, which lists every file and folder inside it. Both are also next to the folder path, for the folder you're viewing.
+To update one folder without scanning the whole drive again, right-click it and choose **Rescan folder**. To save the results as a spreadsheet, choose **Export to CSV…**, which lists every file and folder inside it. Both are also next to the folder path, for the folder you're viewing. After each full scan, Cleania saves a compact folder-level snapshot (folder names and sizes only, on this PC, keeping the last 10 scans per drive in `%LOCALAPPDATA%\cleania\history`) so the **Changes** tab can show what grew or shrank since an earlier scan.
 
 ### Search
 
