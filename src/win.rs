@@ -422,12 +422,65 @@ fn resolve_targets() -> Vec<WinTargetSpec> {
     expand_targets(&env_bases(), Some(&prot))
 }
 
+fn dism_path_in(system_root: Option<&Path>) -> Option<PathBuf> {
+    let p = system_root?.join("System32").join("Dism.exe");
+    p.is_file().then_some(p)
+}
+
+fn dism_exit_result(code: i32, out: &str, err: &str) -> Result<(), String> {
+    match code {
+        0 | 3010 => Ok(()),
+        _ => {
+            let msg = err_text(out, err);
+            if msg.is_empty() {
+                Err(format!("DISM failed (exit {code})"))
+            } else {
+                Err(format!("DISM failed (exit {code}): {msg}"))
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn parse_delivery_optimization_bytes(out: &str) -> Option<u64> {
+    out.lines().find_map(|l| l.trim().parse::<u64>().ok())
+}
+
+fn delivery_optimization_size() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let (code, out, _) = run_cmd(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-DeliveryOptimizationPerfSnap -WarningAction SilentlyContinue -ErrorAction Stop).CacheSizeBytes",
+            ],
+        )
+        .ok()?;
+        (code == 0).then(|| parse_delivery_optimization_bytes(&out))?
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
-    let targets = resolve_targets();
-    let step = 1.0 / (targets.len() as f64 + 1.0);
-    let (mut items, rb_bytes) = thread::scope(|s| {
+    let bases = env_bases();
+    let prot = build_protected_win(&[]);
+    let targets = expand_targets(&bases, Some(&prot));
+    let step = 1.0 / (targets.len() as f64 + 2.0);
+    let (mut items, rb_bytes, do_bytes) = thread::scope(|s| {
         let rb_handle = s.spawn(|| {
             let b = recycle_bin_size();
+            tick(step);
+            b
+        });
+        let do_handle = s.spawn(|| {
+            // Takes seconds and only an administrator can clean it, so don't slow down other scans.
+            let b = is_admin().then(delivery_optimization_size).flatten();
             tick(step);
             b
         });
@@ -444,6 +497,7 @@ pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
                             title: t.title.into(),
                             location: t.path.to_string_lossy().into_owned(),
                             bytes,
+                            size_unknown: false,
                             selected: t.selected,
                             needs_admin: t.needs_admin,
                             note: t.note.map(str::to_string),
@@ -455,7 +509,8 @@ pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
         let items: Vec<(&'static str, Item)> =
             handles.into_iter().map(|h| h.join().unwrap()).collect();
         let rb_bytes = rb_handle.join().unwrap();
-        (items, rb_bytes)
+        let do_bytes = do_handle.join().unwrap();
+        (items, rb_bytes, do_bytes)
     });
 
     items.push((
@@ -465,30 +520,114 @@ pub fn scan_items(tick: &(dyn Fn(f64) + Sync)) -> Vec<(&'static str, Item)> {
             title: "Recycle Bin".into(),
             location: "Recycle Bin".into(),
             bytes: rb_bytes,
+            size_unknown: false,
             selected: false,
             needs_admin: false,
             note: None,
         },
     ));
+    if let Some(bytes) = do_bytes {
+        items.push((
+            "windows",
+            Item {
+                id: "win.deliveryOptimization".into(),
+                title: "Delivery Optimization files".into(),
+                location: "Delivery Optimization cache".into(),
+                bytes,
+                size_unknown: false,
+                selected: true,
+                needs_admin: true,
+                note: Some("Update files Windows keeps to share with other PCs.".into()),
+            },
+        ));
+    }
+    if dism_path_in(bases.system_root.as_deref()).is_some() {
+        items.push((
+            "windows",
+            Item {
+                id: "win.componentStore".into(),
+                title: "Old Windows update files".into(),
+                location: "Windows component store".into(),
+                bytes: 0,
+                size_unknown: true,
+                selected: false,
+                needs_admin: true,
+                note: Some(
+                    "Removes replaced versions of Windows updates. Size isn't known beforehand and it can take 10 minutes or more."
+                        .into(),
+                ),
+            },
+        ));
+    }
     items
 }
 
 pub fn clean_item(item: &Item) -> CleanResult {
     if item.id == "win.recycleBin" {
-        return match run_cmd(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-Command",
-                "Clear-RecycleBin -Force -ErrorAction SilentlyContinue",
-            ],
-        ) {
-            Ok((0, _, _)) => CleanResult {
+        return match native::empty_recycle_bin() {
+            Ok(()) => CleanResult {
                 id: item.id.clone(),
                 freed_bytes: item.bytes,
                 skipped: 0,
                 error: None,
             },
+            Err(e) => err_result(&item.id, e),
+        };
+    }
+
+    if item.id == "win.componentStore" {
+        let Some(dism) = dism_path_in(env_bases().system_root.as_deref()) else {
+            return err_result(&item.id, "Dism.exe not found");
+        };
+        let (_, free_before) = native::drive_info();
+        let dism_str = dism.to_string_lossy();
+        return match run_cmd(
+            &dism_str,
+            &[
+                "/Online",
+                "/Cleanup-Image",
+                "/StartComponentCleanup",
+                "/Quiet",
+                "/NoRestart",
+            ],
+        ) {
+            Ok((code, out, err)) => match dism_exit_result(code, &out, &err) {
+                Ok(()) => {
+                    let (_, free_after) = native::drive_info();
+                    CleanResult {
+                        id: item.id.clone(),
+                        freed_bytes: free_after.saturating_sub(free_before),
+                        skipped: 0,
+                        error: None,
+                    }
+                }
+                Err(e) => err_result(&item.id, e),
+            },
+            Err(e) => err_result(&item.id, e),
+        };
+    }
+
+    if item.id == "win.deliveryOptimization" {
+        let before = delivery_optimization_size().unwrap_or(item.bytes);
+        return match run_cmd(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Delete-DeliveryOptimizationCache -Force -ErrorAction Stop",
+            ],
+        ) {
+            Ok((0, _, _)) => {
+                // Unknown afterwards: claim nothing rather than everything.
+                let after = delivery_optimization_size().unwrap_or(before);
+                CleanResult {
+                    id: item.id.clone(),
+                    freed_bytes: before.saturating_sub(after),
+                    skipped: 0,
+                    error: None,
+                }
+            }
             Ok((code, out, err)) => {
                 err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err)))
             }
@@ -526,19 +665,11 @@ pub fn clean_item(item: &Item) -> CleanResult {
 }
 
 pub fn is_admin() -> bool {
-    matches!(run_cmd("fltmc", &[]), Ok((0, _, _)))
+    native::is_admin()
 }
 
 pub fn drive_info() -> DriveInfo {
-    let ps = r#"$d=[IO.DriveInfo]::new('C'); "$($d.TotalSize)|$($d.AvailableFreeSpace)""#;
-    let (total_bytes, free_bytes) = run_cmd("powershell", &["-NoProfile", "-Command", ps])
-        .ok()
-        .filter(|(c, _, _)| *c == 0)
-        .and_then(|(_, out, _)| {
-            let (t, f) = out.trim().split_once('|')?;
-            Some((t.trim().parse::<u64>().ok()?, f.trim().parse::<u64>().ok()?))
-        })
-        .unwrap_or((0, 0));
+    let (total_bytes, free_bytes) = native::drive_info();
     DriveInfo {
         letter: "C:".into(),
         total_bytes,
@@ -546,13 +677,193 @@ pub fn drive_info() -> DriveInfo {
     }
 }
 
+/// Measured on disk: Windows' own total keeps the size items had when they were deleted, which is
+/// far too high once a deleted folder has lost files.
 fn recycle_bin_size() -> u64 {
-    let ps = "[uint64]((New-Object -ComObject Shell.Application).NameSpace(10).Items() | Measure-Object -Property Size -Sum).Sum";
-    run_cmd("powershell", &["-NoProfile", "-Command", ps])
-        .ok()
-        .filter(|(c, _, _)| *c == 0)
-        .and_then(|(_, out, _)| out.trim().parse::<u64>().ok())
-        .unwrap_or(0)
+    native::recycle_bin_dirs().iter().map(|d| dir_size(d)).sum()
+}
+
+#[cfg(windows)]
+mod native {
+    use std::mem::{size_of, size_of_val};
+    use std::path::{Path, PathBuf};
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, S_OK};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::{
+        SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO,
+        SHQueryRecycleBinW,
+    };
+
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+
+    struct HandleGuard(HANDLE);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            // SAFETY: HandleGuard owns a valid handle returned by OpenProcessToken.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn open_process_token() -> Option<HandleGuard> {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: GetCurrentProcess returns a pseudo-handle valid for the current process,
+        // and `token` is a valid out-pointer.
+        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        (ok != 0).then(|| HandleGuard(token))
+    }
+
+    pub(super) fn is_admin() -> bool {
+        let Some(token) = open_process_token() else {
+            return false;
+        };
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        // SAFETY: `token.0` is an open TOKEN_QUERY handle; `elevation` is writable for
+        // the size passed.
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            )
+        };
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+
+    pub(super) fn drive_info() -> (u64, u64) {
+        let root: Vec<u16> = "C:\\\0".encode_utf16().collect();
+        let mut free_available = 0u64;
+        let mut total_bytes = 0u64;
+        // SAFETY: `root` is null-terminated UTF-16; output pointers are valid and aligned.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                root.as_ptr(),
+                &mut free_available,
+                &mut total_bytes,
+                ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            (total_bytes, free_available)
+        } else {
+            (0, 0)
+        }
+    }
+
+    /// This user's Recycle Bin folder on every drive; emptying the bin touches only these.
+    pub(super) fn recycle_bin_dirs() -> Vec<PathBuf> {
+        let Some(sid) = current_user_sid() else {
+            return Vec::new();
+        };
+        // SAFETY: `GetLogicalDrives` takes no arguments and returns a bitmask of drive letters.
+        let mask = unsafe { GetLogicalDrives() };
+        ('A'..='Z')
+            .enumerate()
+            .filter(|(bit, _)| mask & (1 << bit) != 0)
+            .map(|(_, letter)| format!("{letter}:\\"))
+            .filter(|root| {
+                let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+                // SAFETY: `wide` is NUL-terminated UTF-16.
+                let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+                kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE
+            })
+            .map(|root| Path::new(&root).join("$Recycle.Bin").join(&sid))
+            .collect()
+    }
+
+    fn current_user_sid() -> Option<String> {
+        let token = open_process_token()?;
+        // u64 keeps the buffer aligned for TOKEN_USER; a SID is at most 68 bytes.
+        let mut buf = [0u64; 16];
+        let mut ret_len = 0u32;
+        // SAFETY: `token.0` is an open TOKEN_QUERY handle and `buf` is writable for the size passed.
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                size_of_val(&buf) as u32,
+                &mut ret_len,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let mut wide: *mut u16 = ptr::null_mut();
+        // SAFETY: the call above filled `buf` with a TOKEN_USER whose SID pointer points into `buf`.
+        let ok = unsafe {
+            let user = &*buf.as_ptr().cast::<TOKEN_USER>();
+            ConvertSidToStringSidW(user.User.Sid, &mut wide)
+        };
+        if ok == 0 {
+            return None;
+        }
+        // SAFETY: on success `wide` is a NUL-terminated string that we must free with LocalFree.
+        unsafe {
+            let len = (0..).take_while(|&i| *wide.add(i) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
+            LocalFree(wide.cast());
+            Some(sid)
+        }
+    }
+
+    pub(super) fn empty_recycle_bin() -> Result<(), String> {
+        let mut info = SHQUERYRBINFO {
+            cbSize: size_of::<SHQUERYRBINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `null` queries all drives; `info.cbSize` is initialized as required.
+        let hr = unsafe { SHQueryRecycleBinW(ptr::null(), &mut info) };
+        if hr == S_OK && info.i64NumItems == 0 {
+            return Ok(());
+        }
+        // SAFETY: null HWND and null root path empty the Recycle Bin on all drives with no UI.
+        let hr = unsafe {
+            SHEmptyRecycleBinW(
+                ptr::null_mut(),
+                ptr::null(),
+                SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+            )
+        };
+        if hr == S_OK {
+            Ok(())
+        } else {
+            Err(format!("SHEmptyRecycleBinW failed: 0x{:08x}", hr as u32))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod native {
+    pub(super) fn is_admin() -> bool {
+        false
+    }
+
+    pub(super) fn drive_info() -> (u64, u64) {
+        (0, 0)
+    }
+
+    pub(super) fn recycle_bin_dirs() -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    pub(super) fn empty_recycle_bin() -> Result<(), String> {
+        Err("Recycle Bin is only supported on Windows".into())
+    }
 }
 
 pub fn hiberfil_size() -> Option<u64> {
@@ -834,6 +1145,18 @@ mod tests {
         assert!(!specs.iter().any(|s| s.id == "browser.vivaldi"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn test_drive_info_windows() {
+        let info = drive_info();
+        assert_eq!(info.letter, "C:");
+        assert!(info.free_bytes > 0, "expected free_bytes > 0");
+        assert!(
+            info.total_bytes >= info.free_bytes,
+            "expected total_bytes >= free_bytes"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn test_symlink_inside_root_not_followed() {
@@ -894,5 +1217,35 @@ mod tests {
         assert!(!specs.iter().any(|s| s.id == "browser.chrome"));
         assert!(precious.exists());
         let _ = fs::remove_dir(&link);
+    }
+
+    #[test]
+    fn test_dism_exit_result() {
+        assert_eq!(dism_exit_result(0, "", ""), Ok(()));
+        assert_eq!(dism_exit_result(3010, "reboot required", ""), Ok(()));
+        let err = dism_exit_result(740, "", "elevation required").unwrap_err();
+        assert!(err.contains("740") && err.contains("elevation required"));
+        let err_empty = dism_exit_result(1, "", "").unwrap_err();
+        assert!(err_empty.contains("exit 1"));
+    }
+
+    #[test]
+    fn test_dism_path_in_missing_and_present() {
+        assert!(dism_path_in(None).is_none());
+        let tmp = TempDir::new("dism");
+        assert!(dism_path_in(Some(tmp.path())).is_none());
+        let exe = touch(tmp.path(), &["System32", "Dism.exe"], b"stub");
+        assert_eq!(dism_path_in(Some(tmp.path())), Some(exe));
+    }
+
+    #[test]
+    fn test_parse_delivery_optimization_bytes() {
+        assert_eq!(
+            parse_delivery_optimization_bytes("123456\r\n"),
+            Some(123456)
+        );
+        assert_eq!(parse_delivery_optimization_bytes("0\n"), Some(0));
+        assert_eq!(parse_delivery_optimization_bytes(""), None);
+        assert_eq!(parse_delivery_optimization_bytes("error"), None);
     }
 }

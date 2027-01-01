@@ -41,6 +41,12 @@ export interface ScanProgress {
   percent: number;
 }
 
+export interface DeleteProgress {
+  done: number;
+  total: number;
+  current: string;
+}
+
 export interface DeleteResult {
   id: NodeId;
   path: string;
@@ -51,6 +57,7 @@ export interface DeleteResult {
 export interface DeleteReport {
   results: DeleteResult[];
   root: NodeView;
+  cancelled: boolean;
 }
 
 export interface RescanReport {
@@ -61,6 +68,29 @@ export interface RescanReport {
 export interface ExportReport {
   path: string;
   rows: number;
+}
+
+export interface SnapshotInfo {
+  id: string;
+  takenMs: number;
+}
+
+export type ChangeKind = "new" | "removed" | "grown" | "shrunk";
+
+export interface ChangeRow {
+  id: NodeId | null;
+  path: string;
+  kind: ChangeKind;
+  delta: number;
+  before: number;
+  after: number;
+}
+
+export interface Comparison {
+  takenMs: number;
+  beforeBytes: number;
+  afterBytes: number;
+  rows: ChangeRow[];
 }
 
 export interface DriveView {
@@ -83,6 +113,7 @@ export interface Settings {
   paths: string[];
   devCaches: boolean;
   docker: boolean;
+  devMinAgeDays: number;
 }
 
 export interface ScanOptions {
@@ -90,6 +121,7 @@ export interface ScanOptions {
   paths: string[];
   devCaches: boolean;
   docker: boolean;
+  devMinAgeDays?: number;
   skipWindows?: boolean;
   skipWsl?: boolean;
 }
@@ -105,6 +137,7 @@ export interface Item {
   title: string;
   location: string;
   bytes: number;
+  sizeUnknown?: boolean;
   selected: boolean;
   needsAdmin: boolean;
   note: string | null;

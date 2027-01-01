@@ -9,6 +9,7 @@ import {
   MessageBarBody,
   Radio,
   RadioGroup,
+  Select,
   Switch,
   TagGroup,
   Text,
@@ -196,7 +197,8 @@ export function SettingsPage({ theme, onThemeChange }: SettingsPageProps) {
                 Package caches
               </Text>
               <Text size={200} className={styles.rowHint}>
-                Include npm, pip, Cargo, pnpm and uv caches in Cleaner scans.
+                Include npm, pip, Cargo, pnpm, uv, NuGet, Gradle, Go,
+                Playwright, Hugging Face and Ollama caches in Cleaner scans.
               </Text>
             </div>
             <Switch
@@ -286,6 +288,43 @@ export function SettingsPage({ theme, onThemeChange }: SettingsPageProps) {
                 ))}
               </TagGroup>
             )}
+          </div>
+
+          <div className={styles.row}>
+            <div className={styles.rowText}>
+              <Text id="cleaner-dev-min-age-label" weight="semibold">
+                Skip recent projects
+              </Text>
+              <Text size={200} className={styles.rowHint}>
+                Leaves build folders unticked when their project changed
+                recently.
+              </Text>
+            </div>
+            <Select
+              aria-labelledby="cleaner-dev-min-age-label"
+              value={String(cleanerSettings?.devMinAgeDays ?? 0)}
+              disabled={cleanerDisabled}
+              onChange={(_ev, data) => {
+                if (!cleanerSettings) return;
+                void saveCleanerSettings({
+                  ...cleanerSettings,
+                  devMinAgeDays: Number(data.value),
+                });
+              }}
+            >
+              <option value="0">Off</option>
+              <option value="7">7 days</option>
+              <option value="14">14 days</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+              {cleanerSettings &&
+                cleanerSettings.devMinAgeDays > 0 &&
+                ![7, 14, 30, 90].includes(cleanerSettings.devMinAgeDays) && (
+                  <option value={String(cleanerSettings.devMinAgeDays)}>
+                    {cleanerSettings.devMinAgeDays} days
+                  </option>
+                )}
+            </Select>
           </div>
 
           <Text size={200} className={styles.rowHint}>

@@ -17,8 +17,10 @@ struct Args {
     skip_compact: bool,
     recycle_bin: bool,
     browsers: bool,
+    component_cleanup: bool,
     paths: Vec<String>,
     dev_roots: Vec<String>,
+    dev_min_age_days: u32,
     dev_caches: bool,
     docker: bool,
     unregister: Vec<String>,
@@ -26,10 +28,11 @@ struct Args {
     help: bool,
 }
 
-const USAGE: &str = "Usage: cleania.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] [--browsers] [--path <P>]... [--dev <ROOT>]... [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
+const USAGE: &str = "Usage: cleania.exe [--apply] [--json] [--skip-windows] [--skip-wsl] [--skip-compact] [--recycle-bin] [--browsers] [--component-cleanup] [--path <P>]... [--dev <ROOT>]... [--dev-min-age <days>] [--dev-caches] [--docker] [--unregister <distro>]... [--install] [-h|--help]";
 
 fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, String> {
     let mut parsed = Args::default();
+    let mut has_dev_min_age = false;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg {
@@ -40,6 +43,7 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
             "--skip-compact" => parsed.skip_compact = true,
             "--recycle-bin" => parsed.recycle_bin = true,
             "--browsers" => parsed.browsers = true,
+            "--component-cleanup" => parsed.component_cleanup = true,
             "--dev-caches" => parsed.dev_caches = true,
             "--docker" => parsed.docker = true,
             "--install" => parsed.install = true,
@@ -50,6 +54,13 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
             "--dev" => parsed
                 .dev_roots
                 .push(it.next().ok_or("--dev requires a value")?.into()),
+            "--dev-min-age" => {
+                let raw = it.next().ok_or("--dev-min-age requires a number of days")?;
+                parsed.dev_min_age_days = raw.parse::<u32>().map_err(|_| {
+                    format!("--dev-min-age requires a non-negative integer, got '{raw}'")
+                })?;
+                has_dev_min_age = true;
+            }
             "--unregister" => parsed
                 .unregister
                 .push(it.next().ok_or("--unregister requires a distro")?.into()),
@@ -63,6 +74,8 @@ fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Args, Strin
         || parsed.skip_compact
         || parsed.recycle_bin
         || parsed.browsers
+        || parsed.component_cleanup
+        || has_dev_min_age
         || parsed.dev_caches
         || parsed.docker
         || parsed.help
@@ -143,11 +156,15 @@ fn run() -> Result<(), (u8, String)> {
         docker: args.docker,
         skip_windows: args.skip_windows,
         skip_wsl: args.skip_wsl,
+        dev_min_age_days: args.dev_min_age_days,
     };
     let scan = |known_distros: Option<&[wsl::Distro]>| {
         let mut report = engine::scan_with_validated(&opts, known_distros, validated);
         if args.browsers {
             select_browsers(&mut report);
+        }
+        if args.component_cleanup {
+            select_component_cleanup(&mut report);
         }
         report
     };
@@ -209,9 +226,8 @@ fn run() -> Result<(), (u8, String)> {
         let mut ids = Vec::new();
         let mut item_lookup: HashMap<&str, (&str, &Item)> = HashMap::new();
         for g in &report.groups {
-            let force_group = (g.id == "docker" && args.docker)
-                || (g.id == "custom" && !args.paths.is_empty())
-                || (g.id == "dev" && !args.dev_roots.is_empty());
+            let force_group =
+                (g.id == "docker" && args.docker) || (g.id == "custom" && !args.paths.is_empty());
             for item in &g.items {
                 if item.selected || force_group || (item.id == "win.recycleBin" && args.recycle_bin)
                 {
@@ -343,6 +359,16 @@ fn select_browsers(report: &mut ScanReport) {
     }
 }
 
+fn select_component_cleanup(report: &mut ScanReport) {
+    for g in report.groups.iter_mut().filter(|g| g.id == "windows") {
+        for item in &mut g.items {
+            if item.id == "win.componentStore" {
+                item.selected = true;
+            }
+        }
+    }
+}
+
 fn selected_win_bytes(report: &ScanReport, recycle_bin: bool) -> u64 {
     report
         .groups
@@ -384,10 +410,25 @@ fn print_dry_run(args: &Args, report: &ScanReport) {
     if !args.dev_roots.is_empty() {
         println!("== Dev artifacts ==");
         if let Some(g) = report.groups.iter().find(|g| g.id == "dev") {
-            let total: u64 = g.items.iter().map(|i| i.bytes).sum();
+            let total: u64 = g.items.iter().filter(|i| i.selected).map(|i| i.bytes).sum();
             println!("  {} artifacts, total {}", g.items.len(), fmt_size(total));
             for item in g.items.iter().take(10) {
-                println!("    {:>9}  {}", fmt_size(item.bytes), item.location);
+                if item.selected {
+                    println!("    {:>9}  {}", fmt_size(item.bytes), item.location);
+                } else if let Some(note) = &item.note {
+                    println!(
+                        "    {:>9}  {} (skipped: {})",
+                        fmt_size(item.bytes),
+                        item.location,
+                        note
+                    );
+                } else {
+                    println!(
+                        "    {:>9}  {} (skipped)",
+                        fmt_size(item.bytes),
+                        item.location
+                    );
+                }
             }
         } else {
             println!("  0 artifacts, 0 B");
@@ -422,6 +463,11 @@ fn print_dry_run(args: &Args, report: &ScanReport) {
         println!("== Step 1: Windows junk ==");
         if let Some(g) = report.groups.iter().find(|g| g.id == "windows") {
             for item in &g.items {
+                let size_str = if item.size_unknown {
+                    "size unknown".to_string()
+                } else {
+                    fmt_size(item.bytes)
+                };
                 if item.id == "win.recycleBin" {
                     if args.recycle_bin {
                         println!("  Recycle Bin: would be emptied ({})", fmt_size(item.bytes));
@@ -431,10 +477,19 @@ fn print_dry_run(args: &Args, report: &ScanReport) {
                             fmt_size(item.bytes)
                         );
                     }
+                } else if item.id == "win.componentStore" {
+                    if item.selected {
+                        println!("  {}  {}", item.location, size_str);
+                    } else {
+                        println!(
+                            "  {}  {} (skipped; pass --component-cleanup to clean)",
+                            item.location, size_str
+                        );
+                    }
                 } else if item.selected {
-                    println!("  {}  {}", item.location, fmt_size(item.bytes));
+                    println!("  {}  {}", item.location, size_str);
                 } else {
-                    println!("  {}  {} (skipped)", item.location, fmt_size(item.bytes));
+                    println!("  {}  {} (skipped)", item.location, size_str);
                 }
             }
         }
@@ -585,12 +640,15 @@ mod tests {
                 "--skip-compact",
                 "--recycle-bin",
                 "--browsers",
+                "--component-cleanup",
                 "--path",
                 "C:\\tmp",
                 "--path",
                 "wsl:Ubuntu:/tmp/a",
                 "--dev",
                 "C:\\code",
+                "--dev-min-age",
+                "14",
                 "--dev-caches",
                 "--docker",
                 "--unregister",
@@ -604,8 +662,10 @@ mod tests {
                 skip_compact: true,
                 recycle_bin: true,
                 browsers: true,
+                component_cleanup: true,
                 paths: vec!["C:\\tmp".into(), "wsl:Ubuntu:/tmp/a".into()],
                 dev_roots: vec!["C:\\code".into()],
+                dev_min_age_days: 14,
                 dev_caches: true,
                 docker: true,
                 unregister: vec!["Debian".into()],
@@ -633,11 +693,49 @@ mod tests {
             &["--install", "--skip-windows"],
             &["--install", "--json"],
             &["--install", "--browsers"],
+            &["--install", "--component-cleanup"],
+            &["--install", "--dev-min-age", "0"],
+            &["--dev-min-age"],
+            &["--dev-min-age", "abc"],
+            &["--dev-min-age", "-1"],
             &["--json", "--apply"],
             &["--bogus"],
             &["--path"],
         ] {
             assert!(parse_args(bad.iter().copied()).is_err());
+        }
+    }
+
+    #[test]
+    fn test_select_component_cleanup_only_ticks_component_store() {
+        let mut report: ScanReport =
+            serde_json::from_str(include_str!("../docs/sample-report.json")).unwrap();
+        report
+            .groups
+            .iter_mut()
+            .find(|g| g.id == "windows")
+            .unwrap()
+            .items
+            .push(Item {
+                id: "win.componentStore".into(),
+                title: "Old Windows update files".into(),
+                location: "Windows component store".into(),
+                bytes: 0,
+                size_unknown: true,
+                selected: false,
+                needs_admin: true,
+                note: None,
+            });
+        let before = report.clone();
+        select_component_cleanup(&mut report);
+        for (g, old) in report.groups.iter().zip(&before.groups) {
+            for (it, old_it) in g.items.iter().zip(&old.items) {
+                if it.id == "win.componentStore" {
+                    assert!(!old_it.selected && it.selected);
+                } else {
+                    assert_eq!(it, old_it);
+                }
+            }
         }
     }
 
@@ -756,12 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_registry_and_fmt() {
-        let parsed = wsl::parse_registry_lines(
-            "Ubuntu|\\\\?\\C:\\Users\\me\\AppData\\Local\\Packages\\Ubuntu\\LocalState\r\nbad\r\n",
-        );
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].name, "Ubuntu");
+    fn test_fmt_and_wsl_detection() {
         assert_eq!(fmt_size(0), "0 B");
         assert_eq!(fmt_size(1536 * 1024), "1.5 MiB");
         assert!(wsl::is_wsl_path(Path::new(

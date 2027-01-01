@@ -27,6 +27,7 @@ pub struct Settings {
     pub paths: Vec<String>,
     pub dev_caches: bool,
     pub docker: bool,
+    pub dev_min_age_days: u32,
 }
 
 impl Default for Settings {
@@ -36,6 +37,7 @@ impl Default for Settings {
             paths: Vec::new(),
             dev_caches: true,
             docker: false,
+            dev_min_age_days: 0,
         }
     }
 }
@@ -56,7 +58,7 @@ pub struct CompactResponse {
     pub drive: DriveInfo,
 }
 
-fn app_data_dir() -> PathBuf {
+pub(crate) fn app_data_dir() -> PathBuf {
     env::var_os("LOCALAPPDATA")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -239,11 +241,20 @@ mod tests {
                 paths: vec![],
                 dev_caches: true,
                 docker: false,
+                dev_min_age_days: 0,
             }
         );
+        let legacy: Settings = serde_json::from_str(
+            r#"{"devRoots":["C:\\code"],"paths":[],"devCaches":false,"docker":true}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.dev_min_age_days, 0);
+        assert!(!legacy.dev_caches && legacy.docker);
+
         let partial: Settings = serde_json::from_str(r#"{"docker":true}"#).unwrap();
         assert!(partial.dev_caches);
         assert!(partial.docker);
+        assert_eq!(partial.dev_min_age_days, 0);
 
         let dir = env::temp_dir().join(format!("cleania_app_settings_test_{}", std::process::id()));
         let path = settings_path_in(&dir);
@@ -252,6 +263,7 @@ mod tests {
             paths: vec![r"wsl:Ubuntu:/tmp/x".into()],
             dev_caches: false,
             docker: true,
+            dev_min_age_days: 14,
         };
         save_settings_to(&path, &saved).unwrap();
         assert_eq!(load_settings_from(&path), saved);
@@ -272,6 +284,7 @@ mod tests {
                     title: "Temp".into(),
                     location: r"C:\Temp".into(),
                     bytes: 10,
+                    size_unknown: false,
                     selected: true,
                     needs_admin: false,
                     note: None,

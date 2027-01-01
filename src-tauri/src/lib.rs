@@ -50,6 +50,8 @@ pub fn run() {
             analyzer::analyze_delete,
             analyzer::analyze_rescan,
             analyzer::analyze_export,
+            analyzer::analyze_history,
+            analyzer::analyze_compare,
             cleaner::cleaner_settings,
             cleaner::cleaner_save_settings,
             cleaner::cleaner_scan,
