@@ -2,25 +2,6 @@
 
 Notes for the maintainer. Nothing here runs automatically.
 
-## winget
-
-`docs/winget/` holds the first submission, for the version named in the files. Check the files, then open a pull request that copies them to `manifests/r/rashoelfa/Cleania/<version>/` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs):
-
-```powershell
-winget validate --manifest docs\winget
-winget settings --enable LocalManifestFiles   # once, from an admin terminal
-winget install --manifest docs\winget
-```
-
-After the first version is accepted, update it with [wingetcreate](https://github.com/microsoft/winget-create):
-
-```powershell
-wingetcreate update rashoelfa.Cleania --version <version> --submit `
-  --urls https://github.com/rashoelfa/cleania/releases/download/v<version>/Cleania_<version>_x64-setup.exe
-```
-
-Every merge to `main` publishes a release, so submit only the versions worth announcing. Installed copies update themselves.
-
 ## Code signing
 
 Apply for a free certificate at [SignPath Foundation](https://signpath.org/apply). Its [terms](https://signpath.org/terms) ask for:
