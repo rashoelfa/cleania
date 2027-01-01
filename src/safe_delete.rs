@@ -1238,7 +1238,7 @@ mod tests {
         write_file(&file, b"12345");
         let out = Command::new("icacls")
             .arg(&file)
-            .arg("/inheritance:r")
+            .args(["/inheritance:r", "/deny", "*S-1-1-0:(F)"])
             .output()
             .expect("run icacls");
         assert!(out.status.success());
