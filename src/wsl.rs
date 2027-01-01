@@ -595,6 +595,7 @@ const LOCKED_ERR: &str = "another program keeps restarting WSL and locks the dis
 
 #[derive(Debug, PartialEq, Eq)]
 enum AcquireError {
+    #[cfg_attr(not(windows), allow(dead_code))]
     SharingViolation,
     Other(String),
 }
@@ -1010,6 +1011,7 @@ pub fn compact_all(
                             });
                         })
                         .err();
+                    #[cfg_attr(not(windows), allow(clippy::drop_non_drop))]
                     drop(vhd);
                     let after = if err.is_none() {
                         fs::metadata(&d.vhdx_path)
