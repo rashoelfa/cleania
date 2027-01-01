@@ -926,11 +926,45 @@ pub fn parse_docker_df(out: &str) -> u64 {
     total
 }
 
-fn parse_docker_reclaimed(out: &str) -> u64 {
+fn parse_labeled_size(out: &str, label: &str) -> u64 {
     out.lines()
-        .find_map(|l| l.trim().strip_prefix("Total reclaimed space:"))
-        .and_then(parse_docker_size)
+        .find_map(|l| l.trim().strip_prefix(label))
+        .and_then(|s| parse_docker_size(s.trim()))
         .unwrap_or(0)
+}
+
+/// Runs docker inside `distro`, or the Windows client when `None`. Non-zero exits are errors.
+fn docker(distro: Option<&str>, args: &[&str]) -> Result<String, String> {
+    let res = match distro {
+        None => run_cmd("docker.exe", args),
+        Some(d) => run_cmd("wsl.exe", &[&["-d", d, "-e", "docker"], args].concat()),
+    };
+    match res? {
+        (0, out, _) => Ok(out),
+        (code, out, err) => Err(format!("exit {code}: {}", err_text(&out, &err))),
+    }
+}
+
+// `docker-container` buildx builders (Kiri's default) keep their cache in their own volume,
+// which `docker system df` and `docker system prune` do not count as build cache.
+const BUILDER_FILTER: &str = "name=^buildx_buildkit_";
+
+fn builder_cache_bytes(distro: Option<&str>) -> u64 {
+    let ids = docker(distro, &["ps", "-q", "--filter", BUILDER_FILTER]).unwrap_or_default();
+    ids.split_whitespace()
+        .filter_map(|id| docker(distro, &["exec", id, "buildctl", "du"]).ok())
+        .map(|out| parse_labeled_size(&out, "Reclaimable:"))
+        .sum()
+}
+
+fn prune_builder(distro: Option<&str>, id: &str) -> Result<u64, String> {
+    // A stopped builder still holds its cache; starting a running one does nothing.
+    docker(distro, &["start", id])?;
+    let out = docker(
+        distro,
+        &["exec", id, "buildctl", "--wait", "prune", "--all"],
+    )?;
+    Ok(parse_labeled_size(&out, "Total:"))
 }
 
 pub fn scan_docker(
@@ -988,7 +1022,7 @@ pub fn scan_docker(
                 id: "docker.win".into(),
                 title: "Docker (Windows)".into(),
                 location: "docker.exe".into(),
-                bytes: parse_docker_df(&out),
+                bytes: parse_docker_df(&out) + builder_cache_bytes(None),
                 selected: false,
                 needs_admin: false,
                 note: note.clone(),
@@ -1012,7 +1046,7 @@ pub fn scan_docker(
                     id: format!("docker.wsl.{distro}"),
                     title: format!("Docker ({distro})"),
                     location: format!("wsl:{distro}:docker"),
-                    bytes: parse_docker_df(&out),
+                    bytes: parse_docker_df(&out) + builder_cache_bytes(Some(distro)),
                     selected: false,
                     needs_admin: false,
                     note: note.clone(),
@@ -1031,28 +1065,37 @@ pub fn scan_docker(
 }
 
 pub fn clean_docker_item(item: &Item) -> CleanResult {
-    let res = if item.id == "docker.win" {
-        run_cmd("docker.exe", &["system", "prune", "-af"])
+    let distro = if item.id == "docker.win" {
+        None
     } else if let Some(distro) = item.id.strip_prefix("docker.wsl.") {
-        run_cmd(
-            "wsl.exe",
-            &["-d", distro, "-e", "sh", "-c", "docker system prune -af"],
-        )
+        Some(distro)
     } else {
         return err_result(&item.id, format!("unknown docker item id: {}", item.id));
     };
 
-    match res {
-        Ok((0, out, _)) => CleanResult {
-            id: item.id.clone(),
-            freed_bytes: parse_docker_reclaimed(&out),
-            skipped: 0,
-            error: None,
-        },
-        Ok((code, out, err)) => {
-            err_result(&item.id, format!("exit {code}: {}", err_text(&out, &err)))
-        }
-        Err(e) => err_result(&item.id, e),
+    let builders = match docker(distro, &["ps", "-aq", "--filter", BUILDER_FILTER]) {
+        Ok(out) => out,
+        Err(e) => return err_result(&item.id, e),
+    };
+    // Builders first: system prune removes stopped ones but leaves their cache volume behind.
+    let mut results: Vec<Result<u64, String>> = builders
+        .split_whitespace()
+        .map(|id| prune_builder(distro, id).map_err(|e| format!("builder {id}: {e}")))
+        .collect();
+    results.push(
+        docker(distro, &["system", "prune", "-af"])
+            .map(|out| parse_labeled_size(&out, "Total reclaimed space:")),
+    );
+
+    let errors: Vec<&str> = results
+        .iter()
+        .filter_map(|r| r.as_ref().err().map(String::as_str))
+        .collect();
+    CleanResult {
+        id: item.id.clone(),
+        freed_bytes: results.iter().flatten().sum(),
+        skipped: 0,
+        error: (!errors.is_empty()).then(|| errors.join("; ")),
     }
 }
 
@@ -1086,7 +1129,14 @@ mod tests {
         assert_eq!(parse_docker_df(df), 1_610_000_000);
 
         let pruned = "Deleted Images:\n...\nTotal reclaimed space: 1.25GB\n";
-        assert_eq!(parse_docker_reclaimed(pruned), 1_250_000_000);
+        assert_eq!(
+            parse_labeled_size(pruned, "Total reclaimed space:"),
+            1_250_000_000
+        );
+
+        let du = "ID\tRECLAIMABLE\tSIZE\tLAST ACCESSED\nReclaimable:\t417.2MB\nTotal:\t\t500MB\n";
+        assert_eq!(parse_labeled_size(du, "Reclaimable:"), 417_200_000);
+        assert_eq!(parse_labeled_size(du, "Total:"), 500_000_000);
     }
 
     fn dummy_item(id: &str, location: &str) -> Item {
