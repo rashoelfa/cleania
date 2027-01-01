@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
 PackageIdentifier: rashoelfa.Cleania
-PackageVersion: 0.1.18
+PackageVersion: 0.1.19
 MinimumOSVersion: 10.0.17763.0
 InstallerType: nullsoft
 Scope: user
@@ -9,7 +9,7 @@ ProductCode: Cleania
 ReleaseDate: 2027-01-01
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/rashoelfa/cleania/releases/download/v0.1.18/Cleania_0.1.18_x64-setup.exe
-  InstallerSha256: A3C1A2E6CA25C850EC537D5C6F295C7DEB23CD090B309426355BFB0AC5075E28
+  InstallerUrl: https://github.com/rashoelfa/cleania/releases/download/v0.1.19/Cleania_0.1.19_x64-setup.exe
+  InstallerSha256: 302FC74FE7A2C94CEEABC230D1F86D2E692B6EF0BE1A5B3C7946B957A496E57D
 ManifestType: installer
 ManifestVersion: 1.12.0
