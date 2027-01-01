@@ -5,6 +5,7 @@ use crate::util::{
     revalidate_win_path, run_cmd, single_thread_dir_size, wsl_homes,
 };
 use crate::wsl::Distro;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, thread};
@@ -374,7 +375,7 @@ fn scan_dev_win(root: &Path) -> (Vec<Item>, Vec<String>) {
         |a, b| a.extend(b),
     );
     let items = matched
-        .into_iter()
+        .into_par_iter()
         .map(|p| {
             let bytes = single_thread_dir_size(&p);
             let loc = p.to_string_lossy().into_owned();

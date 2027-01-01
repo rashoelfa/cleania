@@ -1210,6 +1210,8 @@ impl Tree {
         let mut heap: BinaryHeap<(Reverse<u64>, Reverse<u64>, NodeId)> =
             BinaryHeap::with_capacity(limit.min(1024));
 
+        // Siblings are popped together, so remembering one parent folder avoids most path rebuilds.
+        let mut parent_path: Option<(NodeId, PathBuf)> = None;
         while let Some(id) = stack.pop() {
             let node = &self.nodes[id as usize];
             if node.is_removed() {
@@ -1223,9 +1225,17 @@ impl Tree {
                 modified: node.modified,
             };
             let matched = query.matches(&candidate, || {
-                self.path(id)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
+                let full = match &parent_path {
+                    Some((pid, dir)) if *pid == node.parent => dir.join(&*node.name),
+                    _ => {
+                        let full = self.path(id).unwrap_or_default();
+                        if let Some(dir) = full.parent().filter(|_| id != 0) {
+                            parent_path = Some((node.parent, dir.to_path_buf()));
+                        }
+                        full
+                    }
+                };
+                full.to_string_lossy().into_owned()
             });
 
             if matched {
@@ -1898,7 +1908,13 @@ mod tests {
         assert_eq!(names("*.bin >=70000").len(), 3);
         assert_eq!(names("=folder >200000"), ["beta"]);
         #[cfg(windows)]
-        assert_eq!(names(r"\beta\ *.bin").len(), 3);
+        {
+            assert_eq!(names(r"\beta\ *.bin").len(), 3);
+            assert_eq!(names(r"\beta\").len(), 4);
+            // alpha holds 4 files and 1 folder in total, across two levels.
+            assert_eq!(names(r"\alpha\").len(), 5);
+            assert_eq!(names(r"\alpha\nested\big.LOG"), ["big.LOG"]);
+        }
         assert!(tree.search(root_id, ">abc", 10, 0).is_err());
 
         // treemap min_bytes pruning (allocated) and depth 0.
