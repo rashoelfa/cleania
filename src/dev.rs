@@ -938,7 +938,7 @@ fn scan_wsl_caches(distros: &[Distro], tick: &(dyn Fn(f64) + Sync)) -> (Vec<Item
           [ -n \"$psd\" ] && psd=$(readlink -f -- \"$psd\" 2>/dev/null || printf '%s' \"$psd\")\n\
         fi\n\
         for d in \"$HOME\"/.cache/*; do\n\
-          [ -e \"$d\" ] || continue\n\
+          [ -e \"$d\" ] && [ ! -L \"$d\" ] || continue\n\
           rd=$(readlink -f -- \"$d\" 2>/dev/null || printf '%s' \"$d\")\n\
           [ -n \"$uvd\" ] && [ \"$rd\" = \"$uvd\" ] && continue\n\
           [ -n \"$psd\" ] && [ \"$rd\" = \"$psd\" ] && continue\n\
@@ -956,7 +956,7 @@ fn scan_wsl_caches(distros: &[Distro], tick: &(dyn Fn(f64) + Sync)) -> (Vec<Item
           \"go_mod:Go modules:$HOME/go/pkg/mod\" \\\n\
           \"ollama:Ollama models:$HOME/.ollama/models\"; do\n\
           key=${spec%%:*}; rest=${spec#*:}; lbl=${rest%%:*}; p=${rest#*:}\n\
-          [ -e \"$p\" ] || continue\n\
+          [ -e \"$p\" ] && [ ! -L \"$p\" ] || continue\n\
           rp=$(readlink -f -- \"$p\" 2>/dev/null || printf '%s' \"$p\")\n\
           b=$(du -sb -- \"$rp\" 2>/dev/null | cut -f1)\n\
           printf '%s\\t%s\\t%s\\t%s\\n' \"$key\" \"$lbl\" \"${b:-0}\" \"$p\"\n\
@@ -1129,26 +1129,28 @@ pub fn clean_cache_item(
             run_wsl_cache_cmd(
                 &item.id,
                 &distro,
-                script,
+                &script,
                 &["sh", &path, &parent, &resolved_parent],
             )
         }
     }
 }
 
-fn wsl_dir_clean_script(chmod_first: bool) -> &'static str {
-    if chmod_first {
-        "rp=$(readlink -f -- \"$2\"); [ \"$rp\" = \"$3\" ] || { echo \"parent path changed\" >&2; exit 3; }\n\
-         b=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
-         if [ -d \"$1\" ] && [ ! -L \"$1\" ]; then chmod -R u+w -- \"$1\" 2>/dev/null || true; fi\n\
-         rm -rf -- \"$1\"\n\
-         [ ! -e \"$1\" ] && [ ! -L \"$1\" ] && echo \"${b:-0}\" || echo 0"
+fn wsl_dir_clean_script(chmod_first: bool) -> String {
+    let chmod = if chmod_first {
+        "chmod -R u+w -- \"$1\" 2>/dev/null\n"
     } else {
-        "rp=$(readlink -f -- \"$2\"); [ \"$rp\" = \"$3\" ] || { echo \"parent path changed\" >&2; exit 3; }\n\
+        ""
+    };
+    format!(
+        "rp=$(readlink -f -- \"$2\"); [ \"$rp\" = \"$3\" ] || {{ echo \"parent path changed\" >&2; exit 3; }}\n\
+         [ ! -L \"$1\" ] || {{ echo \"refusing link: $1\" >&2; exit 3; }}\n\
          b=$(du -sb -- \"$1\" 2>/dev/null | cut -f1)\n\
-         rm -rf -- \"$1\"\n\
-         [ ! -e \"$1\" ] && [ ! -L \"$1\" ] && echo \"${b:-0}\" || echo 0"
-    }
+         {chmod}\
+         rm -rf -- \"$1\" 2>/dev/null\n\
+         [ ! -e \"$1\" ] || {{ echo \"some files couldn't be deleted; they may belong to another user\" >&2; exit 4; }}\n\
+         echo \"${{b:-0}}\""
+    )
 }
 
 fn run_wsl_cache_cmd(id: &str, distro: &str, script: &str, extra_args: &[&str]) -> CleanResult {
@@ -1810,6 +1812,50 @@ mod tests {
         assert!(items[1].selected && items[1].note.is_none());
         assert_eq!(items[2].location, "wsl:Ubuntu:/home/u/no mtime\tdir/dist");
         assert!(items[2].selected && items[2].note.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_wsl_dir_clean_script_reports_failures_and_refuses_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let tmp = TempDir::new("wslclean");
+        let parent = tmp.path().to_string_lossy().into_owned();
+        let clean = |dir: &Path, chmod_first: bool| {
+            let script = wsl_dir_clean_script(chmod_first);
+            let dir = dir.to_string_lossy();
+            run_cmd("sh", &["-c", &script, "sh", &dir, &parent, &parent]).unwrap()
+        };
+        let make = |name: &str| {
+            let dir = tmp.path().join(name);
+            fs::create_dir_all(dir.join("locked")).unwrap();
+            fs::write(dir.join("locked").join("f"), b"12345").unwrap();
+            fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
+            dir
+        };
+
+        // Read-only folders are how Go stores modules: only the chmod variant can remove them.
+        let go = make("go mod");
+        let (code, out, err) = clean(&go, true);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.trim().parse::<u64>().unwrap() >= 5);
+        assert!(!go.exists());
+
+        let stuck = make("stuck");
+        let (code, _, err) = clean(&stuck, false);
+        // Root ignores permissions, so there the delete simply works.
+        if stuck.exists() {
+            assert_eq!(code, 4);
+            assert!(err.contains("couldn't be deleted"));
+        }
+        let _ = fs::set_permissions(stuck.join("locked"), fs::Permissions::from_mode(0o755));
+
+        let target = tmp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let link = tmp.path().join("link");
+        symlink(&target, &link).unwrap();
+        assert_eq!(clean(&link, true).0, 3);
+        assert!(link.is_symlink() && target.exists());
     }
 
     #[cfg(unix)]

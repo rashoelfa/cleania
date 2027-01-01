@@ -232,6 +232,8 @@ pub(crate) fn list_history_in(
     history::list(dir, &root, mode)
         .into_iter()
         .filter(|s| Some(s.taken_ms) != exclude_ms)
+        // Saving the current scan prunes the oldest one, possibly after this list was read.
+        .take(history::MAX_SNAPSHOTS_PER_ROOT - 1)
         .collect()
 }
 

@@ -62,7 +62,7 @@ Cleania needs WebView2, which comes with Windows 10 and 11.
 
 ### Uninstall
 
-Remove the desktop app in **Settings > Apps > Installed apps**. If you ran `cleania.exe --install`, delete `%LOCALAPPDATA%\Programs\cleania` and its entry in your user `Path`. Settings are kept in `%LOCALAPPDATA%\cleania`; delete that folder too if you don't need them.
+Remove the desktop app in **Settings > Apps > Installed apps**. If you ran `cleania.exe --install`, delete `%LOCALAPPDATA%\Programs\cleania` and its entry in your user `Path`. Settings and scan history are kept in `%LOCALAPPDATA%\cleania`; delete that folder too if you don't need them.
 
 ### Privacy
 

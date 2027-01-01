@@ -619,7 +619,8 @@ pub fn clean_item(item: &Item) -> CleanResult {
             ],
         ) {
             Ok((0, _, _)) => {
-                let after = delivery_optimization_size().unwrap_or(0);
+                // Unknown afterwards: claim nothing rather than everything.
+                let after = delivery_optimization_size().unwrap_or(before);
                 CleanResult {
                     id: item.id.clone(),
                     freed_bytes: before.saturating_sub(after),

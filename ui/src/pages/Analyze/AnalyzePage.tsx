@@ -828,7 +828,7 @@ export function AnalyzePage({ isDark, onToast }: AnalyzePageProps) {
                 }}
                 highlightExt={highlightExt}
                 onSelectExt={setHighlightExt}
-                onSelectNode={(id) => setRevealNodeId(id)}
+                onOpenFolder={(id) => void zoomTo(id)}
                 onContextMenu={handleContextMenu}
               />
             </div>

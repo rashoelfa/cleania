@@ -11,7 +11,7 @@ const SNAPSHOT_VERSION: u32 = 1;
 const MIN_SNAPSHOT_BYTES: u64 = 1024 * 1024;
 // Folders with 0 < size < 1 MiB are absent from snapshots, which is why MIN is 10x the threshold.
 const MIN_CHANGE_BYTES: i128 = 10 * 1024 * 1024;
-const MAX_SNAPSHOTS_PER_ROOT: usize = 10;
+pub const MAX_SNAPSHOTS_PER_ROOT: usize = 10;
 const MAX_CHANGE_ROWS: usize = 200;
 
 /// Compact pre-order folder snapshot saved after a full Analyze scan.

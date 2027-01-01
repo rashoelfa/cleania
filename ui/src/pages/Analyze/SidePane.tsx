@@ -281,7 +281,7 @@ export interface SidePaneProps {
   onClearSearch: () => void;
   highlightExt: string | null;
   onSelectExt: (ext: string | null) => void;
-  onSelectNode: (id: NodeId) => void;
+  onOpenFolder: (id: NodeId) => void;
   onContextMenu: (node: NodeView, path: string, x: number, y: number) => void;
 }
 
@@ -293,7 +293,7 @@ export function SidePane({
   onClearSearch,
   highlightExt,
   onSelectExt,
-  onSelectNode,
+  onOpenFolder,
   onContextMenu,
 }: SidePaneProps) {
   const styles = useStyles();
@@ -415,17 +415,21 @@ export function SidePane({
     };
   }, [tab, revision, isSearching]);
 
-  // Fetch comparison when selected snapshot or revision changes
+  // Runs after the history above has loaded, which happens on every revision: a snapshot of a
+  // previously scanned drive must never be compared with this one.
   useEffect(() => {
-    if (tab !== "changes" || isSearching || !selectedSnapshotId) {
-      if (!selectedSnapshotId) setComparison(null);
+    if (tab !== "changes" || isSearching) return;
+    if (!history.some((h) => h.id === selectedSnapshotId)) {
+      setComparison(null);
+      setCompareError(null);
+      setCompareLoading(false);
       return;
     }
     let cancelled = false;
     setCompareLoading(true);
     setCompareError(null);
     ipc
-      .analyzeCompare(selectedSnapshotId)
+      .analyzeCompare(selectedSnapshotId!)
       .then((cmp) => {
         if (!cancelled) setComparison(cmp);
       })
@@ -441,7 +445,7 @@ export function SidePane({
     return () => {
       cancelled = true;
     };
-  }, [tab, selectedSnapshotId, revision, isSearching]);
+  }, [tab, selectedSnapshotId, history, isSearching]);
 
   const activeFileList = isSearching ? searchResults : largestFiles;
 
@@ -592,14 +596,14 @@ export function SidePane({
                       interactive && styles.changeRowInteractive
                     )}
                     onClick={
-                      interactive ? () => onSelectNode(row.id!) : undefined
+                      interactive ? () => onOpenFolder(row.id!) : undefined
                     }
                     onKeyDown={
                       interactive
                         ? (e) => {
                             if (e.key === "Enter" || e.key === " ") {
                               e.preventDefault();
-                              onSelectNode(row.id!);
+                              onOpenFolder(row.id!);
                             }
                           }
                         : undefined
