@@ -495,7 +495,7 @@ fn try_set_delete_disposition(handle: &Handle, attrs: u32) -> Result<(), u32> {
         }
         set_attributes(handle, attrs & !FILE_ATTRIBUTE_READONLY);
     }
-    let basic = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let basic = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: `handle` is valid and `basic` is an initialized `FILE_DISPOSITION_INFO`.
     let ok = unsafe {
         SetFileInformationByHandle(
